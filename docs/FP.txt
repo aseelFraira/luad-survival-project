@@ -1,0 +1,461 @@
+Introduction to Bioinformatics (236523) 
+
+Winter 2025-6 Technion 
+
+Final Project 
+
+Submission Due Dates 
+
+•  Workflow – February 14th, 2026 (or earlier) 
+•  Final project – March 23rd, 2026 
+•  Presentations – First week of next semester (to be announced) 
+
+We recommend submitting your workflow ASAP to give yourself more time for the main project. 
+
+General Instructions 
+
+•  Submissions in pairs. 
+•  Presentations in English or Hebrew. 
+
+Project Steps 
+
+1.  Workflow submission 
+2.  Bioinformatic analysis 
+3.  Abstract 
+4.  15-minute presentation 
+
+Project Goal 
+
+Using bioinformatics tools to extract meaningful insights from genomic data while demonstrating 
+a deep understanding of the methods and their biological implications. 
+
+Use of AI Tools 
+
+You are welcome to use AI tools (such as ChatGPT) to help you learn, explore ideas, and 
+write or debug code. These tools can be useful for understanding methods, troubleshooting 
+errors, or getting oriented in a new topic. 
+
+However, the purpose of this project is to assess your understanding and reasoning. 
+Therefore: 
+
+•  All written explanations, interpretations, and biological conclusions must reflect your 
+
+own understanding. 
+
+•  You should be able to explain and defend everything you present, both in writing 
+
+and during the presentation. 
+
+During the presentation and Q&A, we will ask questions about your analysis, design 
+
+ 
+ 
+choices, and biological interpretations. If you cannot explain or justify parts of your project in 
+your own words, this will directly affect your grade. 
+
+In short: AI tools may assist your work, but they cannot replace your understanding. 
+
+Detailed Instructions 
+
+1. Workflow Submission: Find Datasets and Phrase a Biological Question 
+
+To ensure your efforts are focused in the right direction, we ask you to submit a workflow. This 
+step is crucial so that you won't waste time analyzing unsuitable data. We encourage working 
+on a biological question related to a disease you are personally interested in. Although there is a 
+huge amount of publicly available datasets, it is sometimes challenging to find those that meet 
+your needs. Therefore, we recommend first making a list of all datasets related to a specific 
+disease you found, and only then coming up with a biological question that can be answered by 
+analyzing one or more of those datasets. 
+
+The workflow should include the following: 
+
+•  Students' names and IDs 
+•  Your disease of choice 
+•  Which biological question(s) do you want to answer? 
+•  How do you plan to address those questions using the datasets below? 
+•  Which secondary analysis are you planning to conduct? 
+•  A table of the datasets (at least five) you collected with the required information (see 
+
+below) 
+
+Dataset table requirements: 
+•  Dataset accession ID 
+•  Link to the website where the data can be found 
+•  Type of the data (bulk/scRNA-Seq/GWAS summary/Survival/Other) 
+•  For gene expression data: Is the data in raw counts or normalized?* 
+•  Data description 
+
+* We prefer gene expression data in counts (not normalized) since they are suitable for differential gene 
+expression analysis with DESeq2. However, if you wish to use normalized data, you can use a similar 
+package called limma. 
+
+Important data requirements: 
+
+•  Ensure that you download sequencing data (not array data) 
+
+ 
+ 
+•  Do NOT use RAW sequencing files (FASTQ/FASTA) 
+
+•  Look for "counts" data (sometimes you will have a button to access the counts data): 
+
+• 
+• 
+
+If you are not sure whether the data is in counts, download and check if the values are 
+integers 
+
+•  Normalized gene expression data might be in various forms such as TPM, FPKM, 
+
+RPKM, and CPM 
+
+Submission: Send the workflow to Almog (almog.angel@campus.technion.ac.il) as a PDF file 
+with the students' IDs in the file name (ID1_ID2.pdf). The title of the e-mail should be "Workflow 
+submission ID1 ID2". Only if your workflow is approved and signed by Almog/Dvir you are 
+allowed to proceed to the next steps. 
+
+2. Bioinformatic Analysis (45 points) 
+
+The analysis should consist of two parts. The main analysis would be done using either bulk or 
+scRNA-Seq. The secondary analysis can be done by using the other method (scRNA-Seq if you 
+chose bulk as the main analysis and vice versa) or other methods we learned in class, such as 
+GWAS and survival analysis. 
+
+General requirements: 
+
+ 
+ 
+ 
+ 
+•  Keep your code as clean as possible 
+•  Use comments with proper documentation for each step in your analysis 
+•  Make sure that you create beautiful, publication-quality plots 
+•  Use as many methods and tools as possible from what we covered in class – a 
+
+comprehensive analysis demonstrates mastery of the material 
+
+•  Document your analysis in R Markdown and save as HTML when done 
+
+Main Analysis 
+
+Use at least one of the datasets from step 1 (more is recommended) and perform all relevant 
+analyses. Your main analysis should be as comprehensive as possible, covering multiple 
+methods that we learned in class/tutorials. 
+
+Secondary Analysis 
+
+The secondary analysis should address a different type of data. The main and secondary 
+analyses should be related somehow – they should target the same biological question or at 
+least the same disease. For some topics, such as cancer, using a second analysis like survival 
+analysis or CRISPR screens is straightforward. For other diseases, it can be challenging to find 
+such data. If you would like to use GWAS as a second analysis, look for "GWAS summary 
+statistics", as raw genotyping data is usually confidential. 
+
+Decision Checkpoints (10 points) 
+
+At least 3 decision checkpoints are required throughout your analysis. 
+
+At key methodological decision points, you must pause and explain your choices. These 
+checkpoints test whether you understand WHY you're doing what you're doing, not just 
+HOW to do it. 
+
+For each decision checkpoint, you must explain (in your own words): 
+
+•  What decision did you make? (e.g., "I chose to use DESeq2 for differential 
+
+expression") 
+
+•  Why did you make this choice? (e.g., "DESeq2 is appropriate for count data and 
+
+handles low sample sizes well through shrinkage estimation") 
+
+•  What were the alternatives? (e.g., "I could have used edgeR or limma-voom") 
+•  Why didn't you choose the alternatives? (e.g., "limma requires pre-normalized data, 
+
+and edgeR's approach is less conservative for small sample sizes") 
+
+Examples of decision points that require checkpoints: 
+
+•  Choice of differential expression tool (DESeq2 vs. edgeR vs. limma) 
+•  Filtering thresholds (why this log2FC cutoff? why this adjusted p-value?) 
+•  Normalization method selection 
+•  Clustering resolution in scRNA-Seq 
+•  Number of principal components to use 
+•  Batch correction approach 
+•  Enrichment analysis method (ORA vs. GSEA) 
+
+Predict-Before-You-Run (5 points) 
+
+ 
+At least 2 predictions are required before key analyses. 
+
+Before running major analyses, you must write down what you expect to find and why. This 
+demonstrates biological reasoning and hypothesis-driven thinking. 
+
+For each prediction, include: 
+
+•  Your prediction: What do you expect to see in the results? 
+•  Biological reasoning: Why do you expect this based on what is known about the 
+
+disease/biology? 
+
+•  After running the analysis: Did your prediction match the results? If not, what might 
+
+explain the discrepancy? 
+
+Example: 
+
+Prediction: "I expect to see upregulation of inflammatory pathways (e.g., TNF signaling, IL-
+6/JAK/STAT) in the disease samples compared to controls." 
+Reasoning: "This disease is characterized by chronic inflammation, and previous studies have 
+shown elevated inflammatory cytokines in patient serum." 
+Result comparison: "The enrichment analysis confirmed TNF signaling was enriched, but 
+surprisingly IL-6/JAK/STAT was not. This might be because our samples were collected during 
+the remission phase when acute inflammation has subsided." 
+
+Biological Integration (10 points) 
+
+Connect your computational findings to specific biological mechanisms. 
+
+It is not enough to report that "pathway X is enriched." You must explain the biological 
+meaning and mechanism behind your findings. 
+
+Requirements: 
+
+•  For at least 2 major findings, provide a biological interpretation that connects your 
+
+computational results to known disease mechanisms 
+•  Cite relevant literature to support your interpretations 
+•  Explain HOW the genes/pathways you identified might contribute to disease pathology 
+
+Bad example: "We found that immune pathways are enriched in disease samples." 
+Good example: "The enrichment of complement cascade genes (C3, C5, CFB) suggests 
+activation of the alternative complement pathway, which has been implicated in tissue damage 
+in this disease (Smith et al., 2020). Specifically, C5a generated by this pathway recruits 
+neutrophils that release reactive oxygen species, contributing to the epithelial damage observed 
+histologically in patients (Jones et al., 2019)." 
+
+Grading Criteria for Bioinformatic Analysis 
+
+We will grade this step based on: 
+
+a.  Comprehensiveness (10 pts): How many methods/tools from the course did you apply 
+
+appropriately? 
+
+b.  Quality (2.5 pts): Are the methods applied correctly? Are there any forgotten steps? 
+c.  Documentation (2.5 pts): Is the analysis well-documented with clear explanations? 
+d.  Figures (5 pts): Are the plots good-quality and informative? 
+
+ 
+e.  Decision Checkpoints (10 pts): Are methodological choices justified with 
+
+understanding? 
+
+f.  Predictions (5 pts): Do predictions show biological reasoning and critical reflection? 
+g.  Biological Integration (10 pts): Are findings connected to mechanisms with literature 
+
+support? 
+
+3. Abstract (5 points) 
+
+•  Write an abstract for your project (in English, up to 300 words) 
+• 
+
+Include the abstract at the beginning of your R Markdown file 
+
+Five steps to writing a standard abstract: 
+
+•  Begin with an introduction about the medical condition you chose 
+•  State the problem or knowledge gap related to this disease you wish to address 
+•  Write a brief description of what you have done (your analysis strategy) 
+•  Describe the most meaningful outcome(s) of your analysis 
+•  Close your abstract by discussing the broad implications of your findings 
+
+Instructions for Submission 
+
+Submit your project as a ZIP file that contains: 
+
+•  Workflow signed and approved by Almog/Dvir 
+•  HTML R Markdown file of your analysis 
+
+4. Presentation (50 points) 
+
+The presentation is a central component of this project. 
+
+Because written text can be assisted by LLMs, the presentation is where we primarily assess 
+your personal understanding, reasoning, and ability to explain your work. 
+
+You should treat the presentation as a scientific talk, not a walkthrough of code or figures. 
+
+Goal of the Presentation 
+
+The goal of your talk is not to show everything you did. 
+
+The goal is to: 
+
+•  Clearly explain why you chose your question and methods 
+•  Demonstrate that you understand what the analyses do 
+•  Explain what the results mean biologically 
+•  Show that you can reason about limitations and next steps 
+
+We will actively ask questions during the presentation to test this understanding. 
+
+Overall Structure (15 minutes total) 
+
+ 
+Your presentation should follow this structure: 
+
+1.  Outline of the talk (very brief) 
+2.  Introduction 
+
+o  Background (short) 
+o  Research question (clear) 
+o  Motivation (why this matters) 
+o  Hypothesis 
+
+3.  Methods / Data 
+
+o  Experimental and computational design (most important) 
+
+4.  Results 
+
+o  Tell a coherent story 
+5.  Conclusions and “What’s next?” 
+
+o 
+
+Implications and future directions 
+
+This structure is intentionally designed to force logical flow and scientific reasoning. 
+
+Introduction: Setting the Stage 
+
+Background 
+
+Start from the big picture, then zoom in on the specific problem you are addressing. 
+
+•  What disease or biological process are you studying? 
+•  What is already known? 
+•  What is not known or unclear? 
+
+Keep this concise. This is not a literature review, but context-setting. 
+
+Research Question 
+
+Your research question must be: 
+
+•  A single sentence 
+•  Explicitly phrased as a question 
+•  Answerable using your data 
+
+If your audience cannot repeat your research question after hearing it once, it is not clear 
+enough. 
+
+Motivation 
+
+Explain why this question is worth asking: 
+
+•  Why is it biologically or clinically important? 
+•  Why is it interesting to you? 
+•  How does it relate to existing literature? 
+
+This is where you “make your case” that the project matters. 
+
+Hypothesis 
+
+State your hypothesis clearly: 
+
+•  What do you expect to see? 
+•  What alternative outcomes are possible? 
+
+Your hypothesis should logically connect the background and the design; it should be 
+something your analysis can actually test. 
+
+Methods / Design: The Core of the Talk 
+
+This is the most important section of the presentation. 
+
+You must explain: 
+
+•  Where the data comes from 
+•  How samples/groups are defined 
+•  What analyses did you performed 
+•  Why are these analyses appropriate 
+
+Do not just list tools or packages. 
+
+For each major analysis, be prepared to explain: 
+
+•  Why did you choose this method 
+•  What are the main assumptions 
+•  What alternatives exist, and why you didn’t choose them 
+
+This directly connects to your decision checkpoints. 
+
+Results: Tell a Story 
+
+Results should be presented as a narrative, not as a dump of figures. 
+
+Guidelines: 
+
+•  Show only key results 
+•  Use clear, well-labeled figures 
+•  Each figure should make one main point 
+•  Do not show every analysis you ran 
+
+You may prepare additional slides as backup (appendix), but they should not be part of the main 
+flow. 
+
+For each result, explain: 
+
+1.  Why did this analysis 
+2.  What you did 
+
+3.  What you found 
+4.  What it means biologically 
+
+If you cannot explain a figure without reading from the slide, you do not understand it well 
+enough. 
+
+Conclusions and What’s Next 
+
+End by stepping back: 
+
+•  What are the biological or clinical implications? 
+•  What did we learn that we didn’t know before? 
+•  What would be the next logical experiment or analysis? 
+
+We are explicitly looking for evidence that you can think beyond the current dataset. 
+
+Slide Design Principles 
+
+•  Slides should be simple and uncluttered 
+•  Bullet points, not full sentences 
+•  Prefer figures over text 
+• 
+•  Consider gradual reveals/animations to control attention 
+
+If a slide has multiple panels, they must all support the same message 
+
+Slides are there to support your explanation, not to replace it. 
+
+During the Presentation 
+
+Be prepared to answer questions such as: 
+
+• 
+• 
+• 
+• 
+
+“Why did you choose this method?” 
+“What would happen if you changed this parameter?” 
+“What does this gene/pathway actually do?” 
+“What are the limitations of this analysis?” 
+
+These questions are not meant to trick you; they are meant to assess understanding. 
+
+Good luck! ☺ 
+
+

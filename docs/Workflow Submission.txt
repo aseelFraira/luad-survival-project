@@ -1,0 +1,101 @@
+Workflow Submission
+Introduction to Bioinformatics (236523) — Winter 2025-6, Technion
+Metastatic Reprogramming and the tS2 Signature in Lung Adenocarcinoma
+1. Students
+Asil Fraira — ID: [Your ID]
+[Partner Full Name] — ID: [Partner ID]
+
+2. Disease / Biological Context
+Topic
+Metastatic Lung Adenocarcinoma (LUAD)
+
+Background
+Lung adenocarcinoma (LUAD) is the most common histological subtype of lung cancer, accounting for approximately 40% of all cases. It is frequently diagnosed at advanced or metastatic stages, with brain and lymph node metastases being the primary cause of mortality. Standard bulk transcriptomic profiling masks the cellular heterogeneity of tumors, making it difficult to identify which specific cell populations drive aggressive disease.
+
+A landmark 2020 Nature Communications study by Kim et al. performed comprehensive single-cell RNA sequencing of 208,506 cells from 44 treatment-naive LUAD patients. Through transcriptional trajectory analysis, the study identified three tumor cell states (tS1, tS2, tS3). The tS2 state was uniquely characterized by complete deviation from normal lung epithelial differentiation programs, and was associated with aggressive cell movement, apoptosis evasion, and abnormal proliferation. Critically, tS2-specific gene expression increased progressively from primary tumors to lymph node and brain metastases, and patients with high tS2 signature expression showed significantly worse overall survival in the TCGA-LUAD cohort (log-rank p < 0.01).
+
+Why This Matters
+Understanding the molecular drivers of the tS2 cell state is clinically important for three reasons. First, it may explain why some LUAD tumors are highly metastatic while others remain localized. Second, tS2 marker genes (IGFBP3, S100A2, KRT19) represent potential diagnostic biomarkers that could identify high-risk patients early. Third, the interaction between tS2 cells and monocyte-derived macrophages (mo-Macs) suggests potential therapeutic targets for precision oncology.
+
+3. Biological Question
+Primary Question
+Can the single-cell derived tS2 transcriptional signature serve as a robust predictor of poor overall survival in large-scale bulk RNA-seq patient cohorts?
+
+Secondary Question
+To what extent is the tS2 signature specifically enriched in malignant epithelial cells compared to normal lung epithelial cells at single-cell resolution?
+
+Connection Between the Two Questions
+The secondary analysis establishes WHERE tS2 originates — confirming it is a cancer-cell-specific state absent in normal tissue. The main analysis then demonstrates WHAT tS2 causes clinically — significantly shorter patient survival. Together they provide both biological and clinical validation of the tS2 signature.
+
+4. Hypothesis and Predictions
+Hypothesis
+The tS2 cell state represents a specialized metastatic transcriptional program that is exclusive to malignant epithelial cells and correlates with significantly shorter overall survival in LUAD patients.
+
+Prediction 1 — Main Analysis (Bulk RNA-seq, TCGA-LUAD)
+Patients categorized as 'High tS2' based on mean expression of tS2 signature genes (IGFBP3, S100A2, KRT19) will show significantly lower overall survival probability compared to 'Low tS2' patients. This is biologically motivated by the known roles of these genes: S100A2 promotes invasive cell movement, IGFBP3 modulates apoptosis resistance, and KRT19 marks aggressive epithelial phenotypes in cancer.
+
+Prediction 2 — Secondary Analysis (scRNA-seq, GSE131907 subset)
+At single-cell resolution, the tS2 signature will be significantly enriched in malignant epithelial cells from tLung samples compared to normal epithelial cells from nLung samples. Normal cells are expected to cluster with canonical alveolar (AT1, AT2) and club/ciliated cell states, while tS2 cells will form a distinct transcriptional branch separate from all normal differentiation trajectories.
+
+Alternative Outcome
+The survival difference may be partially driven by the tumor microenvironment (e.g., immune exhaustion from mo-Macs and Tregs) rather than the intrinsic tS2 cancer cell state alone. If this occurs, the analysis will interpret tS2 as part of a broader pro-tumoral ecosystem rather than a purely cell-autonomous driver.
+
+5. Analysis Plan
+Main Analysis — Bulk RNA-seq (TCGA-LUAD)
+•	Download TCGA-LUAD RNA-seq counts and clinical survival data
+•	Normalize raw counts using DESeq2
+•	Filter low-expression genes to reduce noise
+•	Calculate a tS2 score per patient based on mean expression of signature genes: IGFBP3, S100A2, KRT19
+•	Divide patients into High tS2 and Low tS2 groups (25th and 75th percentile thresholds)
+•	Perform Kaplan-Meier survival analysis with log-rank test
+•	Visualize results with survival curves, volcano plots, and heatmaps
+•	Run pathway enrichment analysis (GSEA or ORA) on differentially expressed genes between groups
+
+Secondary Analysis — scRNA-seq (GSE131907, nLung + tLung subset)
+Note: Analysis will use only the nLung (~42,995 cells) and tLung (~45,149 cells) subsets, totaling ~88,000 cells, to ensure computational feasibility on standard hardware.
+
+•	Load and filter GSE131907 subset (nLung + tLung only) using Seurat
+•	Apply quality control filters: mitochondrial genes ≤20%, gene count 200-10,000
+•	Normalize, scale, and identify highly variable genes
+•	Run PCA and select significant principal components using elbow plot
+•	Cluster cells and generate UMAP visualization
+•	Annotate cell types using canonical marker genes (EPCAM, KRT18, KRT19 for epithelial; AT1/AT2/club/ciliated markers)
+•	Infer CNV from gene expression to separate malignant from non-malignant epithelial cells
+•	Perform trajectory analysis using Monocle2 to visualize tS2 branch deviation from normal differentiation
+•	Compare tS2 signature score between tLung malignant cells and nLung normal epithelial cells
+
+6. Secondary Analysis Justification
+The secondary analysis uses scRNA-seq data, fulfilling the project requirement for a different data type from the main analysis. This is scientifically essential because bulk RNA-seq averages gene expression across all cell types, making it impossible to confirm that the tS2 signature originates specifically from malignant epithelial cells. Single-cell resolution allows us to: (1) confirm tS2 cells exist as a distinct transcriptional state, (2) verify they are absent in normal lung tissue, and (3) validate the trajectory deviation described in Kim et al. 2020.
+
+7. Biological Interpretation Plan
+Results will be connected to specific biological mechanisms rather than simply reported as enriched pathways:
+
+•	S100A2 and IGFBP3 upregulation in tS2 cells will be interpreted in the context of enhanced stromal invasion and resistance to apoptosis — both hallmarks of metastatic competence in LUAD
+•	The trajectory deviation of tS2 cells from normal AT1/AT2 differentiation programs will be discussed as evidence of transcriptional de-regulation that enables cancer cells to escape normal tissue homeostasis
+•	The correlation between high tS2 expression and poor survival will be connected to the known interaction between tS2 cells and mo-Macs, which together create an immunosuppressive tumor microenvironment that prevents effective anti-tumor immune responses
+
+8. Decision Checkpoints
+Checkpoint 1 — Choice of DESeq2 for Bulk Normalization
+DESeq2 will be used because TCGA-LUAD data are provided as raw counts, and DESeq2 is specifically designed for count data. It handles overdispersion using a negative binomial model and applies shrinkage estimation, which is particularly important for datasets with variable sample sizes. Alternative: limma-voom — not chosen because it requires pre-normalized data.
+
+Checkpoint 2 — Patient Stratification Thresholds
+Patients will be divided into High and Low tS2 groups using the 25th and 75th percentile thresholds for mean tS2 signature gene expression, consistent with the original Kim et al. 2020 analysis. This avoids the arbitrary median split which can dilute survival differences. Alternatives considered: median split, tertile split — rejected because they reduce the contrast between extreme groups.
+
+Checkpoint 3 — Choice of Kaplan-Meier over Simple Mortality Percentages
+Kaplan-Meier survival analysis will be used to account for censored observations — patients who are still alive at the end of the study period. Simple mortality percentages would incorrectly treat censored patients as survivors, introducing bias. The log-rank test will assess statistical significance of survival differences between High and Low tS2 groups.
+
+Checkpoint 4 — Subsetting GSE131907 to nLung + tLung Only
+The full GSE131907 dataset (208,506 cells) exceeds the RAM capacity of standard hardware (~16 GB). The nLung + tLung subset (~88,000 cells) is sufficient to answer the secondary biological question — whether tS2 cells are present in tumor but absent in normal tissue. Brain metastasis and lymph node samples are not required for this specific validation step.
+
+9. Dataset Table
+
+Accession	Link	Data Type	Format	Description
+GSE131907	ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE131907	scRNA-seq	Processed counts	Primary scRNA-seq dataset from Kim et al. 2020. 208,506 cells from 44 LUAD patients across nLung, tLung, mLN, mBrain, and PE. Analysis will use nLung (~42,995) and tLung (~45,149) subsets only.
+TCGA-LUAD	portal.gdc.cancer.gov	Bulk RNA-seq	Raw counts	Primary bulk dataset. ~500 LUAD patients with matched survival data. Used to validate tS2 signature as a predictor of poor overall survival via Kaplan-Meier analysis.
+GSE136043	ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE136043	Bulk RNA-seq	Raw counts	Compares tumor vs. normal lung tissue to confirm tS2 signature specificity and ensure it is not expressed in healthy lung.
+GSE115810	ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE115810	Bulk RNA-seq	Raw counts	Compares primary tumors to metastatic samples across independent patients — used to validate that tS2 signature increases with disease progression.
+GSE123902	ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE123902	scRNA-seq	Processed counts	Validates the pro-tumoral immune microenvironment (mo-Macs) in LUAD and serves as an independent scRNA-seq reference for cell type annotation.
+
+
+Reference: Kim N. et al. Single-cell RNA sequencing demonstrates the molecular and cellular reprogramming of metastatic lung adenocarcinoma. Nature Communications 11, 2285 (2020). https://doi.org/10.1038/s41467-020-16164-1
+Note: GSE131907 scRNA-seq analysis will use only nLung and tLung subsets (~88,000 cells total) for computational feasibility. All datasets use sequencing data (not arrays) and are available in counts format suitable for DESeq2 analysis.

@@ -1,0 +1,20 @@
+# R History and workspace
+.Rhistory
+.Rapp.history
+.RData
+.Ruserdata
+
+# Ignore data and results to avoid pushing massive bioinformatics files to GitHub
+data/*
+!data/.keep
+results/*
+!results/.keep
+
+# Project specific
+.Renviron
+.Rprofile
+.Rproj.user/
+
+# OS generated files
+.DS_Store
+Thumbs.db
