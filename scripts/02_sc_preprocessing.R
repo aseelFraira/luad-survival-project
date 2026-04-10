@@ -28,14 +28,14 @@ library(Seurat)
 library(ggplot2)
 library(dplyr)
 
-if (!dir.exists("results")) dir.create("results")
+if (!dir.exists("../results")) dir.create("../results")
 
 # ─── 1. Load Lung Subset ──────────────────────────────────────────────────
 cat("════════════════════════════════════════════════════\n")
 cat("  Step 1: Loading lung subset data\n")
 cat("════════════════════════════════════════════════════\n")
 
-dat <- readRDS("data/sc_rna/lung_subset_matrix.rds")
+dat <- readRDS("../data/sc_rna/lung_subset_matrix.rds") 
 mat  <- dat[["matrix"]]
 meta <- dat[["metadata"]]
 rm(dat); gc(verbose = FALSE)
@@ -62,7 +62,7 @@ seurat_obj <- CreateSeuratObject(
 )
 
 # Since data is already log2TPM, set it as the normalized data
-seurat_obj <- SetAssayData(seurat_obj, slot = "data", new.data = GetAssayData(seurat_obj, slot = "counts"))
+seurat_obj <- SetAssayData(seurat_obj, layer = "data", new.data = GetAssayData(seurat_obj, layer = "counts"))
 
 # Free the original matrix
 rm(mat); gc(verbose = FALSE)
@@ -75,23 +75,26 @@ cat("  Step 3: Quality control filtering\n")
 cat("════════════════════════════════════════════════════\n")
 
 # Calculate mitochondrial percentage
+# 1. Calculate mitochondrial percentage: 
+# (High mito% suggests a cell is dying/stressed as small mRNA leaks out but large mitochondria stay)
 seurat_obj[["percent.mt"]] <- PercentageFeatureSet(seurat_obj, pattern = "^MT-")
 
-# Calculate number of genes detected per cell
+# 2. Print Summary Statistics (Before QC filtering):
+# - nFeature_RNA: Number of DIFFERENT genes detected (complexity)
+# - nCount_RNA: Total number of mRNA molecules detected (sequencing depth)
+# - percent.mt: Stress level indicator
 cat("  Before QC:", ncol(seurat_obj), "cells\n")
 cat("  Median genes/cell:", median(seurat_obj$nFeature_RNA), "\n")
 cat("  Median UMIs/cell:", median(seurat_obj$nCount_RNA), "\n")
 cat("  Median mito%:", round(median(seurat_obj$percent.mt), 1), "%\n")
 
 # QC violin plots
-pdf("results/sc_qc_violin.pdf", width = 12, height = 5)
-VlnPlot(seurat_obj,
+# QC violin plots
+p1 <- VlnPlot(seurat_obj,
         features = c("nFeature_RNA", "nCount_RNA", "percent.mt"),
         group.by = "Sample_Origin",
-        pt.size = 0, ncol = 3) +
-  plot_annotation(title = "QC Metrics: nLung vs tLung")
-dev.off()
-cat("  Saved: results/sc_qc_violin.pdf\n")
+        pt.size = 0, ncol = 3)
+print(p1)
 
 # Apply QC filters: mito ≤ 20%, genes 200-10,000
 seurat_obj <- subset(seurat_obj,
@@ -126,14 +129,12 @@ cat("═════════════════════════
 
 seurat_obj <- RunPCA(seurat_obj, npcs = 50, verbose = FALSE)
 
-pdf("results/sc_elbow_plot.pdf", width = 7, height = 5)
-ElbowPlot(seurat_obj, ndims = 50) +
+p2 <- ElbowPlot(seurat_obj, ndims = 50) +
   ggtitle("PCA Elbow Plot — Select Significant PCs") +
   geom_vline(xintercept = 20, linetype = "dashed", color = "red") +
   annotate("text", x = 22, y = max(Stdev(seurat_obj[["pca"]])) * 0.8,
            label = "PC 20", color = "red", hjust = 0)
-dev.off()
-cat("  Saved: results/sc_elbow_plot.pdf\n")
+print(p2)
 
 # Use first 20 PCs (typical for large scRNA-seq datasets)
 n_pcs <- 20
@@ -152,23 +153,19 @@ n_clusters <- length(levels(Idents(seurat_obj)))
 cat("  Found", n_clusters, "clusters at resolution 0.5\n")
 
 # UMAP by cluster
-pdf("results/sc_umap_clusters.pdf", width = 9, height = 7)
-DimPlot(seurat_obj, reduction = "umap", label = TRUE, label.size = 5,
+p3 <- DimPlot(seurat_obj, reduction = "umap", label = TRUE, label.size = 5,
         pt.size = 0.1) +
   ggtitle("UMAP — Cell Clusters") +
   theme_minimal(base_size = 14)
-dev.off()
-cat("  Saved: results/sc_umap_clusters.pdf\n")
+print(p3)
 
 # UMAP by sample origin (nLung vs tLung)
-pdf("results/sc_umap_sample_origin.pdf", width = 9, height = 7)
-DimPlot(seurat_obj, reduction = "umap", group.by = "Sample_Origin",
+p4 <- DimPlot(seurat_obj, reduction = "umap", group.by = "Sample_Origin",
         cols = c("nLung" = "#1F77B4", "tLung" = "#D62728"),
         pt.size = 0.1) +
   ggtitle("UMAP — Normal Lung (nLung) vs Tumor Lung (tLung)") +
   theme_minimal(base_size = 14)
-dev.off()
-cat("  Saved: results/sc_umap_sample_origin.pdf\n")
+print(p4)
 
 # ─── 7. Cell Type Annotation ──────────────────────────────────────────────
 cat("\n════════════════════════════════════════════════════\n")
@@ -185,14 +182,12 @@ if ("Cell_type" %in% colnames(seurat_obj@meta.data)) {
   }
 
   # UMAP colored by original cell type annotation
-  pdf("results/sc_umap_celltypes.pdf", width = 11, height = 7)
-  DimPlot(seurat_obj, reduction = "umap", group.by = "Cell_type",
+  p5 <- DimPlot(seurat_obj, reduction = "umap", group.by = "Cell_type",
           pt.size = 0.1, label = TRUE, label.size = 3, repel = TRUE) +
     ggtitle("UMAP — Cell Types (Kim et al. annotation)") +
     theme_minimal(base_size = 14) +
     theme(legend.position = "right")
-  dev.off()
-  cat("  Saved: results/sc_umap_celltypes.pdf\n")
+  print(p5)
 }
 
 # Plot canonical marker genes to validate annotations
@@ -219,22 +214,20 @@ marker_genes <- c(
 marker_genes <- marker_genes[marker_genes %in% rownames(seurat_obj)]
 cat("  Plotting", length(marker_genes), "marker genes\n")
 
-pdf("results/sc_celltype_markers.pdf", width = 16, height = 12)
-FeaturePlot(seurat_obj, features = marker_genes,
+pdf("../results/sc_celltype_markers.pdf", width = 16, height = 12)
+p6 <- FeaturePlot(seurat_obj, features = marker_genes,
             pt.size = 0.1, ncol = 4,
-            cols = c("lightgrey", "#D62728")) &
-  theme_minimal(base_size = 10)
-dev.off()
-cat("  Saved: results/sc_celltype_markers.pdf\n")
+            cols = c("lightgrey", "#D62728"))
+print(p6)
 
 # ─── 8. Save Processed Seurat Object ──────────────────────────────────────
 cat("\n════════════════════════════════════════════════════\n")
 cat("  Step 8: Saving processed Seurat object\n")
 cat("════════════════════════════════════════════════════\n")
 
-saveRDS(seurat_obj, "data/sc_rna/seurat_lung_processed.rds")
+saveRDS(seurat_obj, "../data/sc_rna/seurat_lung_processed.rds")
 cat("  Saved: data/sc_rna/seurat_lung_processed.rds\n")
-cat("  File size:", round(file.size("data/sc_rna/seurat_lung_processed.rds") / 1e6, 1), "MB\n")
+cat("  File size:", round(file.size("../data/sc_rna/seurat_lung_processed.rds") / 1e6, 1), "MB\n")
 
 # ─── Final Report ─────────────────────────────────────────────────────────
 cat("\n")
@@ -245,6 +238,6 @@ cat("  Cells after QC:", ncol(seurat_obj), "\n")
 cat("  Clusters found:", n_clusters, "\n")
 cat("  nLung cells:", sum(seurat_obj$Sample_Origin == "nLung"), "\n")
 cat("  tLung cells:", sum(seurat_obj$Sample_Origin == "tLung"), "\n")
-cat("  Output plots in results/\n")
+cat("  Output plots in ../results/\n")
 cat("  Next: Run 03_sc_ts2_analysis.R\n")
 cat("════════════════════════════════════════════════════\n")

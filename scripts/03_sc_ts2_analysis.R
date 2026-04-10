@@ -25,14 +25,14 @@ library(Seurat)
 library(ggplot2)
 library(dplyr)
 
-if (!dir.exists("results")) dir.create("results")
+if (!dir.exists("../results")) dir.create("../results")
 
 # ─── 1. Load Processed Seurat Object ──────────────────────────────────────
 cat("════════════════════════════════════════════════════\n")
 cat("  Step 1: Loading processed Seurat object\n")
 cat("════════════════════════════════════════════════════\n")
 
-seurat_obj <- readRDS("data/sc_rna/seurat_lung_processed.rds")
+seurat_obj <- readRDS("../data/sc_rna/seurat_lung_processed.rds")
 cat("  Cells:", ncol(seurat_obj), "\n")
 cat("  Clusters:", length(levels(Idents(seurat_obj))), "\n")
 
@@ -69,24 +69,19 @@ cat("\n════════════════════════�
 cat("  Step 3: Visualizing tS2 on UMAP\n")
 cat("════════════════════════════════════════════════════\n")
 
-pdf("results/sc_ts2_umap.pdf", width = 10, height = 8)
-FeaturePlot(seurat_obj, features = "tS2_score",
+p1 <- FeaturePlot(seurat_obj, features = "tS2_score",
             pt.size = 0.1, order = TRUE,
             cols = c("lightgrey", "orange", "red", "darkred")) +
   ggtitle("UMAP — tS2 Signature Score (IGFBP3, S100A2, KRT19)") +
   theme_minimal(base_size = 14)
-dev.off()
-cat("  Saved: results/sc_ts2_umap.pdf\n")
+print(p1)
 
 # Side-by-side: nLung vs tLung
-pdf("results/sc_ts2_umap_split.pdf", width = 16, height = 7)
-FeaturePlot(seurat_obj, features = "tS2_score",
+p2 <- FeaturePlot(seurat_obj, features = "tS2_score",
             split.by = "Sample_Origin",
             pt.size = 0.1, order = TRUE,
-            cols = c("lightgrey", "orange", "red", "darkred")) &
-  theme_minimal(base_size = 14)
-dev.off()
-cat("  Saved: results/sc_ts2_umap_split.pdf\n")
+            cols = c("lightgrey", "orange", "red", "darkred"))
+print(p2)
 
 # ─── 4. Compare tS2 in Epithelial Cells: Tumor vs Normal ──────────────────
 cat("\n════════════════════════════════════════════════════\n")
@@ -140,16 +135,14 @@ epi_obj$comparison_group <- paste(epi_obj$Sample_Origin,
                                   sep = " - ")
 
 # Violin plot: tS2 score by sample origin (within epithelial cells)
-pdf("results/sc_ts2_violin_epithelial.pdf", width = 8, height = 6)
-VlnPlot(epi_obj, features = "tS2_score", group.by = "Sample_Origin",
+p3 <- VlnPlot(epi_obj, features = "tS2_score", group.by = "Sample_Origin",
         cols = c("nLung" = "#1F77B4", "tLung" = "#D62728"),
         pt.size = 0) +
   ggtitle("tS2 Score in Epithelial Cells: Normal vs Tumor Lung") +
   xlab("Sample Origin") + ylab("tS2 Module Score") +
   theme_minimal(base_size = 14) +
   geom_boxplot(width = 0.1, fill = "white", outlier.shape = NA)
-dev.off()
-cat("  Saved: results/sc_ts2_violin_epithelial.pdf\n")
+print(p3)
 
 # Statistical test: Wilcoxon rank-sum
 nLung_scores <- epi_obj$tS2_score[epi_obj$Sample_Origin == "nLung"]
@@ -168,14 +161,12 @@ cat("  Step 5: Dot plot of tS2 genes by cell type\n")
 cat("════════════════════════════════════════════════════\n")
 
 if ("Cell_type" %in% colnames(seurat_obj@meta.data)) {
-  pdf("results/sc_ts2_dotplot.pdf", width = 10, height = 7)
-  DotPlot(seurat_obj, features = present, group.by = "Cell_type",
+  p4 <- DotPlot(seurat_obj, features = present, group.by = "Cell_type",
           cols = c("lightgrey", "#D62728")) +
     ggtitle("tS2 Gene Expression Across Cell Types") +
     theme_minimal(base_size = 12) +
     theme(axis.text.x = element_text(angle = 45, hjust = 1))
-  dev.off()
-  cat("  Saved: results/sc_ts2_dotplot.pdf\n")
+  print(p4)
 }
 
 # ─── 6. Box Plot Comparison (Publication Quality) ─────────────────────────
@@ -184,7 +175,6 @@ cat("  Step 6: Publication-quality comparison plot\n")
 cat("════════════════════════════════════════════════════\n")
 
 # Plot individual tS2 genes in epithelial cells
-pdf("results/sc_ts2_boxplot_comparison.pdf", width = 12, height = 5)
 plots <- list()
 for (g in present) {
   p <- VlnPlot(epi_obj, features = g, group.by = "Sample_Origin",
@@ -197,42 +187,6 @@ for (g in present) {
   plots[[g]] <- p
 }
 print(cowplot::plot_grid(plotlist = plots, ncol = 3))
-dev.off()
-cat("  Saved: results/sc_ts2_boxplot_comparison.pdf\n")
-
-# ─── 7. (Optional) Trajectory Analysis on Epithelial Subset ───────────────
-cat("\n════════════════════════════════════════════════════\n")
-cat("  Step 7: Trajectory analysis (epithelial subset)\n")
-cat("════════════════════════════════════════════════════\n")
-
-tryCatch({
-  if (!requireNamespace("monocle3", quietly = TRUE)) {
-    cat("  Monocle3 not installed. Skipping trajectory analysis.\n")
-    cat("  To install: BiocManager::install('monocle3')\n")
-  } else {
-    cat("  Monocle3 found. Running trajectory on epithelial cells...\n")
-    library(monocle3)
-    library(SeuratWrappers)
-
-    # Convert Seurat to cell_data_set
-    cds <- as.cell_data_set(epi_obj)
-    cds <- cluster_cells(cds)
-    cds <- learn_graph(cds)
-
-    pdf("results/sc_trajectory_epithelial.pdf", width = 9, height = 7)
-    plot_cells(cds,
-               color_cells_by = "Sample_Origin",
-               label_cell_groups = FALSE,
-               cell_size = 0.5) +
-      ggtitle("Pseudotime Trajectory — Epithelial Cells") +
-      theme_minimal(base_size = 14)
-    dev.off()
-    cat("  Saved: results/sc_trajectory_epithelial.pdf\n")
-  }
-}, error = function(e) {
-  cat("  Trajectory analysis skipped:", e$message, "\n")
-  cat("  (This is optional and requires monocle3 + SeuratWrappers)\n")
-})
 
 # ─── Save Summary ─────────────────────────────────────────────────────────
 cat("\n════════════════════════════════════════════════════\n")
@@ -247,9 +201,9 @@ saveRDS(list(
   mean_ts2_tLung = mean(tLung_scores),
   wilcox_pvalue = wilcox_test$p.value,
   ts2_genes_used = present
-), "results/sc_analysis_summary.rds")
+), "../results/sc_analysis_summary.rds")
 
-cat("  Saved: results/sc_analysis_summary.rds\n")
+cat("  Saved: ../results/sc_analysis_summary.rds\n")
 
 # ─── Final Report ─────────────────────────────────────────────────────────
 cat("\n")
@@ -265,5 +219,5 @@ if (wilcox_test$p.value < 0.05) {
 } else {
   cat("  → tS2 difference is NOT significant\n")
 }
-cat("  Output plots in results/\n")
+cat("  Output plots in ../results/\n")
 cat("════════════════════════════════════════════════════\n")

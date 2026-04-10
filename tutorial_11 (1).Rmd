@@ -1,0 +1,1546 @@
+---
+title: "Tutorial 11 - scRNA-seq: Multi-Sample Integration & Comparative Analysis"
+author: "Almog Angel"
+date: "12/01/2026"
+output: html_document
+---
+
+## 🧬 Introduction: Why Integrate Multiple Samples?
+
+### The Challenge
+
+In Part 1, we analyzed a single sample. But real biological questions often require comparing:
+
+- **Healthy vs. Disease** (e.g., normal tissue vs. tumor)
+- **Before vs. After Treatment** (e.g., responders vs. non-responders)
+- **Different Patients** (accounting for individual variation)
+- **Different Time Points** (developmental stages, disease progression)
+
+### The Problem: Batch Effects
+
+When you sequence samples separately, technical differences create **batch effects**:
+
+```
+Sample A (sequenced Monday)     Sample B (sequenced Friday)
+        ↓                               ↓
+   [T cells]                       [T cells]
+      •••                             ○○○
+      •••                             ○○○
+   
+   Same cell type, but they don't overlap due to technical variation!
+```
+
+**Batch effects** can arise from:
+- Different sequencing runs/lanes
+- Different operators or reagent lots
+- Different sample preparation dates
+- Different patients (biological + technical)
+
+### The Solution: Integration
+
+Integration algorithms align datasets so that:
+1. **Same cell types cluster together** across samples
+2. **Biological differences are preserved** (disease vs. healthy)
+3. **Technical differences are removed** (batch effects)
+
+> **CS Analogy**: This is like **domain adaptation** in machine learning - training a model that works across different data distributions.
+
+---
+
+## 📦 Step 1: Setup and Loading Packages
+
+```{r}
+#| label: load-packages
+#| message: false
+#| warning: false
+
+library(tidyverse)
+library(Seurat)
+library(SingleR)
+library(celldex)
+library(dittoSeq)
+library(patchwork)      # For combining plots
+library(EnhancedVolcano) # Beautiful volcano plots - BiocManager::install("EnhancedVolcano")
+
+# Set seed for reproducibility
+set.seed(42)
+```
+
+```{r}
+#| label: set-wd
+setwd("~/Documents/intro_to_bioinformatics/winter2324/tutorial_11/")
+```
+
+---
+
+## 📊 Step 2: Loading Multiple Samples
+
+### About the Dataset
+
+We'll work with **Peripheral Blood Mononuclear Cells (PBMCs)** from two conditions:
+- **Control**: Healthy donors
+- **Stimulated**: Cells treated with interferon-beta (IFN-β), simulating viral infection response
+
+This dataset comes from [Kang et al. 2018](https://www.nature.com/articles/nbt.4042) and is commonly used for benchmarking integration methods.
+
+### 2.1: Download the Data
+
+```{r}
+#| label: download-data
+#| eval: false
+
+# Download the pre-processed SeuratData package dataset
+# Install if needed: devtools::install_github('satijalab/seurat-data')
+library(SeuratData)
+
+# Install the IFNB dataset
+options(timeout = 100000)
+InstallData("ifnb")
+```
+
+### 2.2: Load and Explore the Data
+
+```{r}
+#| label: load-data
+
+# Load the dataset
+library(SeuratData)
+data("ifnb")
+ifnb <- UpdateSeuratObject(ifnb)
+
+# Examine the object
+ifnb
+
+# Check the metadata - what conditions do we have?
+table(ifnb$stim)
+```
+
+### 2.3: Understanding the Metadata
+
+```{r}
+#| label: explore-metadata
+
+# View available metadata columns
+colnames(ifnb@meta.data)
+
+# Distribution of cells per condition
+cat("Cells per condition:\n")
+table(ifnb$stim)
+
+# Cell type annotations (pre-computed in this dataset)
+cat("\nCell types present:\n")
+table(ifnb$seurat_annotations)
+```
+
+### 2.4: Visualizing Without Integration (The Problem)
+
+Let's first see what happens if we **don't** integrate:
+
+```{r}
+#| label: no-integration
+#| fig-width: 12
+#| fig-height: 5
+
+# Split by condition
+ifnb.list <- SplitObject(ifnb, split.by = "stim")
+
+# Process each sample separately (standard workflow from Part 1)
+ifnb.list <- lapply(ifnb.list, function(x) {
+  x <- NormalizeData(x, verbose = FALSE)
+  x <- FindVariableFeatures(x, verbose = FALSE)
+  x <- ScaleData(x, verbose = FALSE)
+  x <- RunPCA(x, verbose = FALSE)
+  x <- RunUMAP(x, dims = 1:30, verbose = FALSE)
+  return(x)
+})
+
+# Visualize each separately
+p1 <- DimPlot(ifnb.list$CTRL, reduction = "umap") + 
+  ggtitle("Control Only") + NoLegend()
+p2 <- DimPlot(ifnb.list$STIM, reduction = "umap") + 
+  ggtitle("Stimulated Only") + NoLegend()
+
+p1 + p2
+```
+
+Now let's merge without integration and see the batch effect:
+
+```{r}
+#| label: merge-no-integration
+#| fig-width: 10
+#| fig-height: 5
+
+# Merge the objects (no integration)
+ifnb.merged <- merge(ifnb.list$CTRL, ifnb.list$STIM)
+
+# Run standard workflow on merged data
+ifnb.merged <- NormalizeData(ifnb.merged, verbose = FALSE)
+ifnb.merged <- FindVariableFeatures(ifnb.merged, verbose = FALSE)
+ifnb.merged <- ScaleData(ifnb.merged, verbose = FALSE)
+ifnb.merged <- RunPCA(ifnb.merged, verbose = FALSE)
+ifnb.merged <- RunUMAP(ifnb.merged, dims = 1:30, verbose = FALSE)
+
+# Plot colored by condition - see the batch effect!
+DimPlot(ifnb.merged, reduction = "umap", group.by = "stim") +
+  ggtitle("Merged WITHOUT Integration - Batch Effect Visible")
+```
+
+> **Notice**: The cells from CTRL and STIM don't overlap well - the same cell types are separated by condition. This is the **batch effect** we need to correct!
+
+---
+
+## 🔧 Step 3: Data Integration with Seurat v5
+
+### Integration Methods Overview
+
+| Method | Description | Speed | Best For |
+|--------|-------------|-------|----------|
+| **CCA** | Canonical Correlation Analysis | Medium | Different technologies |
+| **RPCA** | Reciprocal PCA | Fast | Large datasets, similar conditions |
+| **Harmony** | Fast iterative correction | Very Fast | Many batches |
+| **scVI** | Deep learning-based | Slow | Complex batch structures |
+
+We'll use **CCA-based integration** (Seurat's default), which finds shared correlation structure between datasets.
+
+### 3.1: Preparing for Integration
+
+```{r}
+#| label: prep-integration
+
+# Start fresh with the original data
+data("ifnb")
+ifnb <- UpdateSeuratObject(ifnb)
+
+# Split by condition
+ifnb.list <- SplitObject(ifnb, split.by = "stim")
+
+# Normalize and find variable features for each
+ifnb.list <- lapply(ifnb.list, function(x) {
+  x <- NormalizeData(x, verbose = FALSE)
+  x <- FindVariableFeatures(x, selection.method = "vst", nfeatures = 2000, verbose = FALSE)
+  return(x)
+})
+
+cat("✓ Each sample normalized and variable features identified\n")
+cat("Control cells:", ncol(ifnb.list$CTRL), "\n")
+cat("Stimulated cells:", ncol(ifnb.list$STIM), "\n")
+```
+
+### 3.2: Finding Integration Anchors
+
+**Anchors** are pairs of cells (one from each dataset) that are mutual nearest neighbors - they represent the same cell state across conditions.
+
+#### How Anchor Finding Works - A Visual Example
+
+Imagine we have two datasets with cells in a reduced dimensional space (PCA):
+
+```
+Dataset 1 (CTRL)              Dataset 2 (STIM)
+                              
+    A●                            ○a
+         B●                    ○b
+              C●            ○c
+                              
+    D●                            ○d
+         E●                    ○e
+```
+
+The algorithm:
+
+1. **For each cell in Dataset 1, find its k-nearest neighbors in Dataset 2**
+   - Cell A's nearest neighbor in Dataset 2 → cell `a`
+   - Cell B's nearest neighbor in Dataset 2 → cell `b`
+
+2. **For each cell in Dataset 2, find its k-nearest neighbors in Dataset 1**
+   - Cell `a`'s nearest neighbor in Dataset 1 → cell A
+   - Cell `b`'s nearest neighbor in Dataset 1 → cell B
+
+3. **Keep only MUTUAL nearest neighbors (MNNs)**
+   - A↔a: A points to `a`, and `a` points back to A ✓ **ANCHOR!**
+   - B↔b: B points to `b`, and `b` points back to B ✓ **ANCHOR!**
+   - C→c: C points to `c`, but `c` points to B ✗ Not an anchor
+
+These anchor pairs represent cells that are confidently the **same biological state** across datasets. They serve as "landmarks" to align the two datasets.
+
+> **Key Insight**: The anchors "told" the algorithm that cells from cluster A in CTRL should align with cells from cluster A in STIM. The average displacement between anchor pairs revealed the batch effect, which was then corrected.
+
+In real scRNA-seq integration, this happens in high-dimensional space (PCA) and uses more sophisticated correction methods, but the principle is the same!
+
+```{r}
+#| label: find-anchors
+
+# Select features for integration (genes variable in both datasets)
+features <- SelectIntegrationFeatures(object.list = ifnb.list, nfeatures = 2000)
+
+# Find anchors - pairs of cells that "correspond" across datasets
+anchors <- FindIntegrationAnchors(
+  object.list = ifnb.list,
+  anchor.features = features,
+  dims = 1:30,
+  verbose = FALSE
+)
+
+cat("✓ Integration anchors found!\n")
+cat("Number of anchors:", nrow(anchors@anchors), "\n")
+```
+
+
+### 3.3: Integrating the Data
+
+```{r}
+#| label: integrate-data
+
+# Integrate the datasets
+ifnb.integrated <- IntegrateData(
+  anchorset = anchors,
+  dims = 1:30,
+  verbose = FALSE
+)
+
+cat("✓ Data integrated!\n")
+cat("New assay created: 'integrated'\n")
+cat("Total cells:", ncol(ifnb.integrated), "\n")
+```
+
+### 3.4: Post-Integration Processing
+
+```{r}
+#| label: post-integration
+
+# Switch to integrated assay for downstream analysis
+DefaultAssay(ifnb.integrated) <- "integrated"
+
+# Standard workflow
+ifnb.integrated <- ScaleData(ifnb.integrated, verbose = FALSE)
+ifnb.integrated <- RunPCA(ifnb.integrated, verbose = FALSE)
+ifnb.integrated <- RunUMAP(ifnb.integrated, dims = 1:30, verbose = FALSE)
+ifnb.integrated <- FindNeighbors(ifnb.integrated, dims = 1:30, verbose = FALSE)
+ifnb.integrated <- FindClusters(ifnb.integrated, resolution = 0.5, verbose = FALSE)
+
+cat("✓ Post-integration processing complete!\n")
+```
+
+---
+
+## 📈 Step 4: Evaluating Integration Quality
+
+### 4.1: Visual Assessment - Condition Mixing
+
+```{r}
+#| label: integration-viz
+#| fig-width: 12
+#| fig-height: 5
+
+# Compare before and after integration
+p1 <- DimPlot(ifnb.merged, reduction = "umap", group.by = "stim") +
+  ggtitle("Before Integration") + NoLegend()
+
+p2 <- DimPlot(ifnb.integrated, reduction = "umap", group.by = "stim") +
+  ggtitle("After Integration")
+
+p1 + p2
+```
+
+> **Success!** After integration, cells from both conditions overlap - same cell types now cluster together regardless of condition.
+
+### 4.2: Cell Type Preservation
+
+Integration should mix conditions but preserve cell type identity:
+
+```{r}
+#| label: celltype-check
+#| fig-width: 12
+#| fig-height: 5
+
+# Use the pre-annotated cell types
+p1 <- DimPlot(ifnb.integrated, reduction = "umap", group.by = "stim") +
+  ggtitle("By Condition")
+
+p2 <- DimPlot(ifnb.integrated, reduction = "umap", group.by = "seurat_annotations", 
+              label = TRUE, repel = TRUE) +
+  ggtitle("By Cell Type") + NoLegend()
+
+p1 + p2
+```
+
+### 4.3: Split View by Condition
+
+```{r}
+#| label: split-view
+#| fig-width: 14
+#| fig-height: 5
+
+DimPlot(ifnb.integrated, reduction = "umap", split.by = "stim", 
+        group.by = "seurat_annotations", label = TRUE, repel = TRUE) +
+  ggtitle("Cell Types Split by Condition") +
+  NoLegend()
+```
+
+> **Key Observation**: The same cell types appear in the same UMAP locations in both conditions - integration worked!
+
+### 4.4: Quantitative Metrics
+
+```{r}
+#| label: integration-metrics
+
+# Check cell type composition per condition
+composition <- ifnb.integrated@meta.data %>%
+  group_by(stim, seurat_annotations) %>%
+  summarise(n = n(), .groups = "drop") %>%
+  group_by(stim) %>%
+  mutate(pct = n / sum(n) * 100)
+
+# Visualize composition
+ggplot(composition, aes(x = seurat_annotations, y = pct, fill = stim)) +
+  geom_bar(stat = "identity", position = "dodge") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  labs(title = "Cell Type Composition by Condition",
+       x = "Cell Type", y = "Percentage", fill = "Condition") +
+  scale_fill_manual(values = c("CTRL" = "steelblue", "STIM" = "coral"))
+```
+
+---
+
+## 🔬 Step 5: Differential Expression Analysis - Comparing Conditions
+
+Now for the exciting part: **What genes change between conditions?**
+
+### Two Types of Comparisons
+
+1. **Bulk comparison**: All CTRL vs all STIM (ignores cell type)
+2. **Cell-type-specific comparison**: Compare CTRL vs STIM *within each cell type* ✓
+
+The second approach is more powerful - a gene might only change in specific cell types!
+
+### 5.1: Setting Up for Comparison
+
+```{r}
+#| label: setup-comparison
+
+# IMPORTANT: Switch back to RNA assay for differential expression
+# The integrated assay is for clustering, RNA assay has the actual expression values
+DefaultAssay(ifnb.integrated) <- "RNA"
+
+# Create a combined identity for cell type + condition
+ifnb.integrated$celltype.stim <- paste(ifnb.integrated$seurat_annotations, 
+                                        ifnb.integrated$stim, sep = "_")
+
+# Set this as the identity
+Idents(ifnb.integrated) <- "celltype.stim"
+
+# Check the identities
+head(table(Idents(ifnb.integrated)), 10)
+```
+
+### 5.2: Finding DE Genes in a Specific Cell Type
+
+Let's compare **CD14 Monocytes** between CTRL and STIM:
+
+```{r}
+#| label: de-monocytes
+#| message: false
+
+# Find markers: STIM vs CTRL in CD14 Monocytes
+mono.de <- FindMarkers(
+  ifnb.integrated,
+  ident.1 = "CD14 Mono_STIM",
+  ident.2 = "CD14 Mono_CTRL",
+  min.pct = 0.25,           # Gene must be in 25% of cells
+  logfc.threshold = 0.25,   # Minimum fold change
+  verbose = FALSE
+)
+
+# Add gene names as column
+mono.de$gene <- rownames(mono.de)
+
+# View top upregulated genes (positive log2FC = higher in STIM)
+cat("Top genes UPREGULATED in stimulated CD14 Monocytes:\n")
+head(mono.de[order(-mono.de$avg_log2FC), c("gene", "avg_log2FC", "p_val_adj")], 10)
+```
+
+```{r}
+#| label: de-monocytes-down
+
+# Top downregulated genes
+cat("Top genes DOWNREGULATED in stimulated CD14 Monocytes:\n")
+head(mono.de[order(mono.de$avg_log2FC), c("gene", "avg_log2FC", "p_val_adj")], 10)
+```
+
+### 5.3: Volcano Plot - Visualizing DE Results
+
+```{r}
+#| label: volcano-plot
+#| fig-width: 10
+#| fig-height: 8
+
+EnhancedVolcano(mono.de,
+    lab = rownames(mono.de),
+    x = 'avg_log2FC',
+    y = 'p_val_adj',
+    title = 'CD14 Monocytes: Stimulated vs Control',
+    subtitle = 'Interferon-beta treatment response',
+    pCutoff = 0.05,
+    FCcutoff = 1,
+    pointSize = 2.0,
+    labSize = 4.0,
+    col = c('grey', 'forestgreen', 'steelblue', 'red'),
+    legendLabels = c('NS', 'Log2FC', 'p-value', 'Both'),
+    drawConnectors = TRUE,
+    widthConnectors = 0.5)
+```
+
+> **Reading a Volcano Plot**:
+> - X-axis: Log2 fold change (positive = higher in STIM)
+> - Y-axis: -log10(p-value) (higher = more significant)
+> - Top-right: Genes significantly upregulated in stimulated
+> - Top-left: Genes significantly downregulated in stimulated
+
+---
+
+### ⚠️ The P-Value Inflation Problem in scRNA-seq
+
+#### The Problem: "Everything is Significant!"
+
+Notice how the volcano plot seems to "explode" upward? Many genes have extremely low p-values (10^-100 or smaller!). This is a **fundamental challenge** in single-cell differential expression.
+
+**Why does this happen?**
+
+In traditional bulk RNA-seq, each sample (patient/replicate) is one data point:
+```
+Bulk RNA-seq: n = 3 CTRL samples vs n = 3 STIM samples
+              → Statistical power is limited by sample size
+```
+
+In single-cell RNA-seq, each **cell** is treated as a data point:
+```
+scRNA-seq:    n = 2,000 CTRL cells vs n = 2,000 STIM cells  
+              → Massive statistical power! Even tiny differences are "significant"
+```
+
+With thousands of cells, even a **biologically meaningless** difference of 0.1 log2FC can achieve p < 10^-50!
+
+#### How to Interpret scRNA-seq DE Results
+
+**❌ DON'T**: Rely solely on p-values to identify "important" genes
+
+**✅ DO**: Focus on **effect size** (log2 fold change) as the primary filter
+
+| Interpretation Strategy | Recommendation |
+|------------------------|----------------|
+| **Primary filter** | Log2 fold change (effect size) |
+| **Secondary filter** | Adjusted p-value (for confidence) |
+| **Typical thresholds** | \|log2FC\| > 0.5 to 1.0, AND p_adj < 0.05 |
+| **Biological validation** | Check if genes make biological sense |
+
+#### Better Visualization: Effect Size-Focused
+
+```{r}
+#| label: volcano-plot-better
+#| fig-width: 10
+#| fig-height: 8
+
+# Cap the y-axis to focus on effect size, not extreme p-values
+EnhancedVolcano(mono.de,
+    lab = rownames(mono.de),
+    x = 'avg_log2FC',
+    y = 'p_val_adj',
+    title = 'CD14 Monocytes: Focus on Effect Size',
+    subtitle = 'Y-axis capped at -log10(p) = 50 to emphasize fold change',
+    pCutoff = 0.05,
+    FCcutoff = 1.0,           # Stricter fold change cutoff
+    ylim = c(0, 50),          # Cap y-axis to reduce visual inflation
+    pointSize = 2.0,
+    labSize = 4.0,
+    col = c('grey', 'forestgreen', 'steelblue', 'red'),
+    legendLabels = c('NS', 'Log2FC only', 'p-value only', 'Significant'),
+    drawConnectors = TRUE,
+    widthConnectors = 0.5)
+```
+
+#### Advanced Solution: Pseudobulk Analysis
+
+The gold standard for rigorous DE analysis is **pseudobulk**: aggregate cells by sample, then use bulk RNA-seq methods (DESeq2, edgeR).
+
+```
+Pseudobulk approach:
+1. Sum counts per gene for all cells from the same sample
+2. Treat each sample (not cell) as replicate  
+3. Use DESeq2/edgeR designed for count data
+4. Proper modeling of biological vs technical variance
+```
+
+This gives more conservative, reproducible p-values because:
+- Sample size = number of biological replicates (not cells)
+- Accounts for correlation between cells from the same sample
+- Standard statistical assumptions are met
+
+```{r}
+#| label: pseudobulk-concept
+#| eval: false
+
+# Conceptual pseudobulk workflow (not run - requires multiple samples per condition)
+# 
+# # Aggregate counts by sample
+# pseudo_counts <- AggregateExpression(
+#   ifnb.integrated,
+#   group.by = c("sample_id", "seurat_annotations"),  # Need sample_id
+#   assays = "RNA",
+#   return.seurat = FALSE
+# )
+# 
+# # Then use DESeq2
+# library(DESeq2)
+# dds <- DESeqDataSetFromMatrix(pseudo_counts, colData = sample_metadata, design = ~ condition)
+# dds <- DESeq(dds)
+# results <- results(dds)
+```
+
+> **Note**: The IFNB dataset doesn't have multiple biological replicates per condition, so we can't demonstrate true pseudobulk here. In real experiments, always collect multiple samples per condition!
+
+#### Summary: Best Practices for scRNA-seq DE
+
+1. **Use effect size as primary filter**: |log2FC| > 0.5 or > 1.0
+2. **Don't over-interpret p-values**: They will almost always be tiny
+3. **Consider pseudobulk**: When you have biological replicates
+4. **Validate biologically**: Do the top genes make sense for your system?
+5. **Report both metrics**: Always show fold change AND significance
+
+### 5.4: Interferon Response Signature
+
+The interferon response should activate **ISGs (Interferon-Stimulated Genes)**:
+
+```{r}
+#| label: isg-expression
+#| fig-width: 14
+#| fig-height: 4
+
+# Classic interferon-stimulated genes
+isgs <- c("ISG15", "ISG20", "IFIT1", "IFIT3", "IFI6", "MX1", "OAS1")
+
+# Feature plot showing ISG expression
+FeaturePlot(ifnb.integrated, 
+            features = isgs[1:4], 
+            split.by = "stim",
+            cols = c("lightgrey", "darkred"),
+            ncol = 4) &
+  theme(legend.position = "right")
+```
+
+### 5.5: Violin Plots for Key Genes
+
+```{r}
+#| label: violin-isgs
+#| fig-width: 12
+#| fig-height: 6
+
+# Compare ISG expression across conditions
+VlnPlot(ifnb.integrated, 
+        features = c("ISG15", "IFIT1", "IFI6", "MX1"),
+        split.by = "stim",
+        group.by = "seurat_annotations",
+        pt.size = 0,
+        cols = c("steelblue", "coral")) +
+  ggtitle("Interferon-Stimulated Genes by Cell Type and Condition")
+```
+
+> **Biological Insight**: ISGs are strongly upregulated in the stimulated condition across most cell types - this confirms the interferon response!
+
+---
+
+## 📊 Step 6: Systematic Comparison Across All Cell Types
+
+### 6.1: Running DE for All Cell Types
+
+```{r}
+#| label: de-all-celltypes
+#| message: false
+#| warning: false
+
+# Get unique cell types
+cell.types <- unique(ifnb.integrated$seurat_annotations)
+
+# Function to run DE for one cell type
+run_de_for_celltype <- function(celltype, seurat_obj) {
+  ident1 <- paste0(celltype, "_STIM")
+  ident2 <- paste0(celltype, "_CTRL")
+  
+  # Check if both identities exist
+  if (!(ident1 %in% Idents(seurat_obj)) || !(ident2 %in% Idents(seurat_obj))) {
+    return(NULL)
+  }
+  
+  # Run DE
+  de_results <- FindMarkers(
+    seurat_obj,
+    ident.1 = ident1,
+    ident.2 = ident2,
+    min.pct = 0.1,
+    logfc.threshold = 0.1,
+    verbose = FALSE
+  )
+  
+  de_results$gene <- rownames(de_results)
+  de_results$celltype <- celltype
+  
+  return(de_results)
+}
+
+# Run for all cell types
+all.de.results <- lapply(cell.types, run_de_for_celltype, seurat_obj = ifnb.integrated)
+all.de.results <- bind_rows(all.de.results)
+
+cat("Total DE tests performed:", nrow(all.de.results), "\n")
+cat("Significant genes (padj < 0.05):", sum(all.de.results$p_val_adj < 0.05, na.rm = TRUE), "\n")
+```
+
+### 6.2: Summarizing DE Results
+
+```{r}
+#| label: de-summary
+
+# Count significant genes per cell type
+de.summary <- all.de.results %>%
+  filter(p_val_adj < 0.05) %>%
+  group_by(celltype) %>%
+  summarise(
+    n_up = sum(avg_log2FC > 0.5),
+    n_down = sum(avg_log2FC < -0.5),
+    total = n()
+  ) %>%
+  arrange(desc(total))
+
+cat("Significant DE genes per cell type:\n")
+print(de.summary)
+```
+
+### 6.3: Heatmap of Top DE Genes Across Cell Types
+
+```{r}
+#| label: de-heatmap
+#| fig-width: 12
+#| fig-height: 8
+
+# Get top genes per cell type
+top.genes <- all.de.results %>%
+  filter(p_val_adj < 0.01, abs(avg_log2FC) > 1) %>%
+  group_by(celltype) %>%
+  slice_max(order_by = abs(avg_log2FC), n = 3) %>%
+  pull(gene) %>%
+  unique()
+
+# Subset to CD14 Monocytes for cleaner visualization
+Idents(ifnb.integrated) <- "seurat_annotations"
+mono.subset <- subset(ifnb.integrated, idents = "CD14 Mono")
+
+# Scale the RNA data for the genes we want to plot (required for DoHeatmap)
+mono.subset <- ScaleData(mono.subset, features = top.genes, verbose = FALSE)
+
+# Create heatmap
+DoHeatmap(mono.subset, 
+          features = top.genes[1:20],
+          group.by = "stim",
+          size = 3) +
+  ggtitle("Top DE Genes in CD14 Monocytes: CTRL vs STIM")
+```
+
+---
+
+## 🧮 Step 7: Pathway and Gene Set Analysis
+
+### 7.1: Gene Ontology Enrichment (Concept)
+
+DE genes are most meaningful when we understand their **biological function**. Gene Ontology (GO) analysis groups genes by:
+
+- **Biological Process** (e.g., "immune response", "cell division")
+- **Molecular Function** (e.g., "kinase activity", "DNA binding")
+- **Cellular Component** (e.g., "nucleus", "membrane")
+
+```{r}
+#| label: go-prep
+
+# Get significant upregulated genes in CD14 Monocytes
+mono.up <- mono.de %>%
+  filter(p_val_adj < 0.05, avg_log2FC > 1) %>%
+  pull(gene)
+
+cat("Upregulated genes for GO analysis:", length(mono.up), "\n")
+cat("Examples:", head(mono.up, 10), "\n")
+```
+
+### 7.2: Module Scores for Known Pathways
+
+Instead of running full GO analysis, we can score cells for known gene sets:
+
+```{r}
+#| label: module-scores
+#| fig-width: 12
+#| fig-height: 5
+
+# Define interferon response gene set (from MSigDB)
+ifn_genes <- c("ISG15", "ISG20", "IFIT1", "IFIT2", "IFIT3", "IFI6", "IFI44", 
+               "MX1", "MX2", "OAS1", "OAS2", "OAS3", "OASL", "STAT1", "IRF7")
+
+# Add module score
+ifnb.integrated <- AddModuleScore(
+  ifnb.integrated,
+  features = list(IFN_Response = ifn_genes),
+  name = "IFN_Score"
+)
+
+# Visualize
+p1 <- VlnPlot(ifnb.integrated, features = "IFN_Score1", 
+              group.by = "seurat_annotations", split.by = "stim",
+              pt.size = 0, cols = c("steelblue", "coral")) +
+  ggtitle("Interferon Response Score by Cell Type")
+
+p2 <- FeaturePlot(ifnb.integrated, features = "IFN_Score1", 
+                  split.by = "stim", cols = c("lightgrey", "darkred"))
+
+p1
+```
+
+```{r}
+#| label: ifn-score-umap
+#| fig-width: 12
+#| fig-height: 5
+
+p2 + plot_annotation(title = "Interferon Response Score on UMAP")
+```
+
+### 7.3: Comparing Response Across Cell Types
+
+```{r}
+#| label: response-comparison
+#| fig-width: 10
+#| fig-height: 6
+
+# Calculate mean IFN score per cell type and condition
+ifn.summary <- ifnb.integrated@meta.data %>%
+  group_by(seurat_annotations, stim) %>%
+  summarise(
+    mean_ifn = mean(IFN_Score1),
+    se_ifn = sd(IFN_Score1) / sqrt(n()),
+    .groups = "drop"
+  )
+
+# Plot
+ggplot(ifn.summary, aes(x = reorder(seurat_annotations, mean_ifn), 
+                         y = mean_ifn, fill = stim)) +
+  geom_bar(stat = "identity", position = "dodge") +
+  geom_errorbar(aes(ymin = mean_ifn - se_ifn, ymax = mean_ifn + se_ifn),
+                position = position_dodge(0.9), width = 0.25) +
+  coord_flip() +
+  theme_minimal() +
+  labs(title = "Interferon Response Strength by Cell Type",
+       x = "Cell Type", y = "Mean IFN Response Score",
+       fill = "Condition") +
+  scale_fill_manual(values = c("CTRL" = "steelblue", "STIM" = "coral"))
+```
+
+> **Key Finding**: Different cell types show different magnitudes of interferon response. This cell-type-specific response would be invisible in bulk RNA-seq!
+
+---
+
+## 🎯 Step 8: Identifying Cell-Type-Specific Responses
+
+### 8.1: Genes That Change Only in Specific Cell Types
+
+```{r}
+#| label: specific-responses
+
+# Find genes that are DE in monocytes but NOT in T cells
+mono.de.genes <- mono.de %>% 
+  filter(p_val_adj < 0.05, abs(avg_log2FC) > 0.5) %>% 
+  pull(gene)
+
+# Get T cell DE results
+tcell.de <- all.de.results %>% 
+  filter(celltype == "CD4 Naive T", p_val_adj < 0.05, abs(avg_log2FC) > 0.5) %>% 
+  pull(gene)
+
+# Monocyte-specific
+mono.specific <- setdiff(mono.de.genes, tcell.de)
+cat("Genes DE in Monocytes but NOT in CD4 T cells:", length(mono.specific), "\n")
+cat("Examples:", head(mono.specific, 10), "\n")
+
+# Shared response
+shared.genes <- intersect(mono.de.genes, tcell.de)
+cat("\nGenes DE in BOTH cell types:", length(shared.genes), "\n")
+cat("Examples:", head(shared.genes, 10), "\n")
+```
+
+### 8.2: Visualizing Cell-Type-Specific Genes
+
+```{r}
+#| label: specific-viz
+#| fig-width: 14
+#| fig-height: 5
+
+# Pick example monocyte-specific and shared genes
+if (length(mono.specific) > 0) {
+  specific_gene <- mono.specific[1]
+} else {
+  specific_gene <- "S100A8"  # Known monocyte marker
+}
+
+if (length(shared.genes) > 0) {
+  shared_gene <- shared.genes[1]
+} else {
+  shared_gene <- "ISG15"  # Known shared ISG
+}
+
+# Visualize
+p1 <- VlnPlot(ifnb.integrated, features = specific_gene, 
+              group.by = "seurat_annotations", split.by = "stim",
+              pt.size = 0, cols = c("steelblue", "coral")) +
+  ggtitle(paste(specific_gene, "- Cell-Type Specific Response"))
+
+p2 <- VlnPlot(ifnb.integrated, features = shared_gene, 
+              group.by = "seurat_annotations", split.by = "stim",
+              pt.size = 0, cols = c("steelblue", "coral")) +
+  ggtitle(paste(shared_gene, "- Shared Response"))
+
+p1 + p2
+```
+
+---
+
+## 📉 Step 9: Compositional Analysis
+
+### Do Cell Type Proportions Change?
+
+Sometimes treatment doesn't just change gene expression - it changes which cell types are present!
+
+### 9.1: Cell Type Proportions
+
+```{r}
+#| label: composition-analysis
+#| fig-width: 10
+#| fig-height: 6
+
+# Calculate proportions
+proportions <- ifnb.integrated@meta.data %>%
+  group_by(stim, seurat_annotations) %>%
+  summarise(n = n(), .groups = "drop") %>%
+  group_by(stim) %>%
+  mutate(
+    total = sum(n),
+    proportion = n / total * 100
+  )
+
+# Visualize
+ggplot(proportions, aes(x = stim, y = proportion, fill = seurat_annotations)) +
+  geom_bar(stat = "identity") +
+  theme_minimal() +
+  labs(title = "Cell Type Composition by Condition",
+       x = "Condition", y = "Percentage", fill = "Cell Type") +
+  scale_fill_brewer(palette = "Set3")
+```
+
+### 9.2: Statistical Test for Composition Changes
+
+```{r}
+#| label: composition-stats
+
+# Calculate fold change in proportion
+prop.wide <- proportions %>%
+  select(stim, seurat_annotations, proportion) %>%
+  pivot_wider(names_from = stim, values_from = proportion) %>%
+  mutate(
+    fold_change = STIM / CTRL,
+    log2FC = log2(fold_change)
+  ) %>%
+  arrange(desc(abs(log2FC)))
+
+cat("Cell type proportion changes (STIM vs CTRL):\n")
+print(prop.wide)
+```
+
+### 9.3: Fisher's Exact Test for Compositional Changes
+
+We can use **Fisher's exact test** to statistically test whether a cell type is enriched or depleted in one condition vs another.
+
+For each cell type, we create a 2×2 contingency table:
+
+```
+                    CTRL        STIM
+Cell type X          a           b
+All other cells      c           d
+```
+
+Fisher's exact test asks: Is the proportion of cell type X different between conditions?
+
+```{r}
+#| label: fisher-test
+
+# Get total cells per condition
+totals <- proportions %>%
+  group_by(stim) %>%
+  summarise(total = sum(n), .groups = "drop")
+
+ctrl_total <- totals$total[totals$stim == "CTRL"]
+stim_total <- totals$total[totals$stim == "STIM"]
+
+# Run Fisher's exact test for each cell type
+fisher_results <- proportions %>%
+  select(stim, seurat_annotations, n) %>%
+  pivot_wider(names_from = stim, values_from = n) %>%
+  rowwise() %>%
+  mutate(
+    # Create 2x2 contingency table for each cell type
+    # [celltype_CTRL, celltype_STIM]
+    # [other_CTRL, other_STIM]
+    other_CTRL = ctrl_total - CTRL,
+    other_STIM = stim_total - STIM,
+    
+    # Run Fisher's exact test
+    fisher_test = list(fisher.test(matrix(c(CTRL, STIM, other_CTRL, other_STIM), 
+                                          nrow = 2, byrow = TRUE))),
+    p_value = fisher_test$p.value,
+    odds_ratio = fisher_test$estimate,
+    
+    # Calculate enrichment direction
+    pct_CTRL = CTRL / ctrl_total * 100,
+    pct_STIM = STIM / stim_total * 100,
+    enrichment = case_when(
+      odds_ratio > 1 ~ "Enriched in CTRL",
+      odds_ratio < 1 ~ "Enriched in STIM",
+      TRUE ~ "No change"
+    )
+  ) %>%
+  ungroup() %>%
+  mutate(
+    p_adj = p.adjust(p_value, method = "BH")  # Multiple testing correction
+  ) %>%
+  select(seurat_annotations, CTRL, STIM, pct_CTRL, pct_STIM, 
+         odds_ratio, p_value, p_adj, enrichment) %>%
+  arrange(p_adj)
+
+cat("Fisher's Exact Test Results for Cell Type Composition:\n")
+cat("(Odds ratio > 1 = enriched in CTRL, < 1 = enriched in STIM)\n\n")
+print(fisher_results)
+```
+
+```{r}
+#| label: fisher-viz
+#| fig-width: 10
+#| fig-height: 6
+
+# Visualize significant changes
+fisher_plot <- fisher_results %>%
+  mutate(
+    log2_odds = log2(odds_ratio),
+    significant = ifelse(p_adj < 0.05, "p < 0.05", "NS"),
+    label = ifelse(p_adj < 0.05, "*", "")
+  )
+
+ggplot(fisher_plot, aes(x = reorder(seurat_annotations, log2_odds), 
+                         y = log2_odds, 
+                         fill = significant)) +
+  geom_bar(stat = "identity") +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  geom_text(aes(label = label), vjust = ifelse(fisher_plot$log2_odds > 0, -0.5, 1.5), size = 6) +
+  coord_flip() +
+  theme_minimal() +
+  scale_fill_manual(values = c("p < 0.05" = "coral", "NS" = "grey70")) +
+  labs(
+    title = "Cell Type Enrichment: CTRL vs STIM",
+    subtitle = "Fisher's exact test with BH correction (* = p_adj < 0.05)",
+    x = "Cell Type",
+    y = "Log2(Odds Ratio)\n← Enriched in STIM | Enriched in CTRL →",
+    fill = "Significance"
+  )
+```
+
+> **Interpretation**: 
+> - **Odds ratio > 1** (positive log2): Cell type is proportionally more abundant in CTRL
+> - **Odds ratio < 1** (negative log2): Cell type is proportionally more abundant in STIM
+> - **p_adj < 0.05**: Statistically significant after multiple testing correction
+
+> **⚠️ Caveat**: Like DE analysis, compositional tests with many cells can be overpowered. Small but statistically significant differences may not be biologically meaningful. Always consider effect size (fold change in proportion) alongside p-values!
+
+---
+
+## 🔬 Step 10: Identifying Condition-Specific Subpopulations
+
+### The Question
+
+So far we've compared cell types across conditions. But what if a treatment **creates a new subtype** within a cell type? For example:
+- A subset of monocytes that only appears after IFN stimulation
+- An activated T cell state specific to disease
+
+### The Approach
+
+1. **Subset** to a single cell type (e.g., CD14 Monocytes)
+2. **Re-cluster** at higher resolution to find subtypes
+3. **Check** if any subcluster is condition-specific
+4. **Characterize** the unique subpopulation with marker genes
+
+```
+All Cells                    CD14 Monocytes Only
+┌─────────────────┐          ┌─────────────────┐
+│  ●●● T cells    │          │    Sub-cluster  │
+│      ○○○        │  Subset  │    analysis     │
+│  ▲▲▲ Monocytes  │  ──────► │  ▲▲▲  ▲▲▲  ▲▲▲ │
+│  ■■■ B cells    │          │  (1)  (2)  (3)  │
+└─────────────────┘          └─────────────────┘
+                                    ↓
+                             Is cluster (2) only
+                             in STIM condition?
+```
+
+### 10.1: Subsetting to CD14 Monocytes
+
+```{r}
+#| label: subset-monocytes
+
+# Subset to CD14 Monocytes only
+Idents(ifnb.integrated) <- "seurat_annotations"
+mono <- subset(ifnb.integrated, idents = "CD14 Mono")
+
+cat("Subsetted to CD14 Monocytes:\n")
+cat("  Total cells:", ncol(mono), "\n")
+cat("  CTRL:", sum(mono$stim == "CTRL"), "\n")
+cat("  STIM:", sum(mono$stim == "STIM"), "\n")
+```
+
+### 10.2: Re-processing the Subset
+
+We need to re-run the analysis pipeline on just this subset to find internal structure. **Crucially**, we use the **integrated assay** for clustering so that cells from both conditions cluster together based on shared biology, not batch effects:
+
+```{r}
+#| label: reprocess-mono
+
+# Use INTEGRATED assay for clustering (removes batch effects between conditions)
+DefaultAssay(mono) <- "integrated"
+
+# Re-scale the integrated data for this subset
+mono <- ScaleData(mono, verbose = FALSE)
+
+# Re-run PCA on this subset
+mono <- RunPCA(mono, npcs = 30, verbose = FALSE)
+
+# Check how many PCs to use
+ElbowPlot(mono, ndims = 30) + ggtitle("Elbow Plot for Monocyte Subset")
+```
+
+> **Why use the integrated assay?** If we used the RNA assay, CTRL and STIM cells might cluster separately due to batch effects, not biology. The integrated assay ensures we find **true biological subclusters** that exist in both conditions.
+
+### 10.3: Re-clustering at Higher Resolution
+
+```{r}
+#| label: recluster-mono
+
+# Re-run UMAP and clustering (use consistent dims based on elbow plot)
+mono <- RunUMAP(mono, dims = 1:15, verbose = FALSE)
+mono <- FindNeighbors(mono, dims = 1:15, verbose = FALSE)
+
+# Use higher resolution to find subtle subclusters
+mono <- FindClusters(mono, resolution = 0.6, verbose = FALSE)
+
+cat("Subclusters found:", length(unique(mono$seurat_clusters)), "\n")
+table(mono$seurat_clusters)
+```
+
+### 10.4: Visualizing Subclusters by Condition
+
+```{r}
+#| label: mono-subcluster-viz
+#| fig-width: 14
+#| fig-height: 5
+
+# Plot subclusters
+p1 <- DimPlot(mono, reduction = "umap", group.by = "seurat_clusters", label = TRUE) +
+  ggtitle("Monocyte Subclusters") + NoLegend()
+
+# Plot by condition
+p2 <- DimPlot(mono, reduction = "umap", group.by = "stim") +
+  ggtitle("By Condition") +
+  scale_color_manual(values = c("CTRL" = "steelblue", "STIM" = "coral"))
+
+p1 + p2
+```
+
+### 10.5: Quantifying Condition Enrichment per Subcluster
+
+```{r}
+#| label: subcluster-composition
+
+# Calculate composition of each subcluster
+subcluster_comp <- mono@meta.data %>%
+  group_by(seurat_clusters, stim) %>%
+  summarise(n = n(), .groups = "drop") %>%
+  group_by(seurat_clusters) %>%
+  mutate(
+    total = sum(n),
+    pct = n / total * 100
+  ) %>%
+  ungroup()
+
+# Visualize
+ggplot(subcluster_comp, aes(x = seurat_clusters, y = pct, fill = stim)) +
+  geom_bar(stat = "identity", position = "stack") +
+  geom_hline(yintercept = 50, linetype = "dashed", color = "black") +
+  theme_minimal() +
+  scale_fill_manual(values = c("CTRL" = "steelblue", "STIM" = "coral")) +
+  labs(
+    title = "Condition Composition per Monocyte Subcluster",
+    subtitle = "Dashed line = 50% (balanced)",
+    x = "Subcluster", y = "Percentage", fill = "Condition"
+  )
+```
+
+```{r}
+#| label: identify-enriched-clusters
+
+# Identify condition-enriched subclusters
+subcluster_enrichment <- subcluster_comp %>%
+  select(seurat_clusters, stim, pct) %>%
+  pivot_wider(names_from = stim, values_from = pct, values_fill = 0) %>%
+  mutate(
+    diff = STIM - CTRL,
+    enriched_in = case_when(
+      STIM > 70 ~ "STIM-enriched (>70%)",
+      CTRL > 70 ~ "CTRL-enriched (>70%)",
+      TRUE ~ "Mixed"
+    )
+  )
+
+cat("Subcluster enrichment analysis:\n")
+print(subcluster_enrichment)
+
+# Identify strongly enriched clusters
+stim_enriched <- subcluster_enrichment %>% filter(STIM > 70) %>% pull(seurat_clusters)
+ctrl_enriched <- subcluster_enrichment %>% filter(CTRL > 70) %>% pull(seurat_clusters)
+
+cat("\n\nSTIM-enriched subclusters (>70% STIM):", 
+    ifelse(length(stim_enriched) > 0, paste(stim_enriched, collapse = ", "), "None"), "\n")
+cat("CTRL-enriched subclusters (>70% CTRL):", 
+    ifelse(length(ctrl_enriched) > 0, paste(ctrl_enriched, collapse = ", "), "None"), "\n")
+```
+
+### 10.6: Split UMAP View
+
+```{r}
+#| label: mono-split-umap
+#| fig-width: 12
+#| fig-height: 5
+
+# Split view to see condition-specific clusters
+DimPlot(mono, reduction = "umap", split.by = "stim", 
+        group.by = "seurat_clusters", label = TRUE) +
+  ggtitle("Monocyte Subclusters Split by Condition") +
+  NoLegend()
+```
+
+> **Look for**: Clusters that appear prominently in one condition but are sparse or absent in the other.
+
+### 10.7: Characterizing Condition-Specific Subclusters
+
+Let's find marker genes that define subclusters, especially any condition-enriched ones:
+
+```{r}
+#| label: subcluster-markers
+#| message: false
+
+# Find markers for all subclusters
+Idents(mono) <- "seurat_clusters"
+subcluster_markers <- FindAllMarkers(
+  mono,
+  only.pos = TRUE,
+  min.pct = 0.25,
+  logfc.threshold = 0.5,
+  verbose = FALSE
+)
+
+# Top markers per cluster
+top_markers <- subcluster_markers %>%
+  group_by(cluster) %>%
+  slice_max(order_by = avg_log2FC, n = 5) %>%
+  select(cluster, gene, avg_log2FC, p_val_adj)
+
+cat("Top 5 markers per monocyte subcluster:\n")
+print(top_markers, n = 30)
+```
+
+### 10.8: Visualizing Subcluster Markers
+
+```{r}
+#| label: subcluster-marker-heatmap
+#| fig-width: 12
+#| fig-height: 8
+
+# Get top 3 markers per cluster for visualization
+top3_markers <- subcluster_markers %>%
+  group_by(cluster) %>%
+  slice_max(order_by = avg_log2FC, n = 3) %>%
+  pull(gene) %>%
+  unique()
+
+# Scale data for these genes
+mono <- ScaleData(mono, features = top3_markers, verbose = FALSE)
+
+# Heatmap
+DoHeatmap(mono, features = top3_markers, group.by = "seurat_clusters", size = 3) +
+  ggtitle("Marker Genes for Monocyte Subclusters")
+```
+
+### 10.9: Deep Dive into a Condition-Enriched Subcluster
+
+Based on our composition analysis, **cluster 0** is almost exclusively found in STIM cells (~92% STIM). This is a clear example of a **condition-specific subpopulation** - a cell state that emerges only after IFN-β stimulation.
+
+To understand what makes cluster 0 unique, we'll subset to **only STIM cells** and ask: what makes cluster 0 different from other stimulated monocytes? This removes the confounding "IFN response" signal that all stimulated cells share.
+
+```{r}
+#| label: enriched-cluster-analysis
+
+# Subset to only STIM cells - this removes the general IFN response signal
+mono_stim <- subset(mono, subset = stim == "STIM")
+
+cat("Analyzing cluster 0 among STIM cells only:\n")
+cat("  Total STIM monocytes:", ncol(mono_stim), "\n")
+cat("  Cells in cluster 0:", sum(mono_stim$seurat_clusters == "0"), "\n\n")
+
+# Switch to RNA assay for expression values
+DefaultAssay(mono_stim) <- "RNA"
+
+# Set cluster identity
+Idents(mono_stim) <- "seurat_clusters"
+
+# Find markers: cluster 0 vs all OTHER stimulated monocytes
+# Use stricter pct.2 filter to find genes more specific to cluster 0
+cluster0_markers <- FindMarkers(
+  mono_stim,
+  ident.1 = "0",
+  ident.2 = NULL,  # Compare to all other STIM clusters
+  only.pos = TRUE,
+  min.pct = 0.5,        # Must be in 50% of cluster 0 cells
+  min.diff.pct = 0.2,   # Must have 20% higher expression in cluster 0
+  logfc.threshold = 0.25,
+  verbose = FALSE
+)
+
+cat("Top genes enriched in Cluster 0 (vs other STIM monocytes):\n")
+cat("These genes are more highly expressed in cluster 0\n\n")
+if (nrow(cluster0_markers) > 0) {
+  head(cluster0_markers[, c("avg_log2FC", "pct.1", "pct.2", "p_val_adj")], 15)
+} else {
+  cat("No genes pass strict filters - cluster 0 may represent a quantitative\n")
+  cat("difference (higher IFN response) rather than qualitative difference.\n")
+}
+```
+
+### 10.9b: Understanding Cluster 0 - Quantitative vs Qualitative Differences
+
+Sometimes a condition-specific cluster doesn't have unique marker genes. Instead, it may represent cells with **stronger expression** of the same response genes. Let's check if cluster 0 cells are "super-responders" to IFN:
+
+```{r}
+#| label: cluster0-ifn-score
+#| fig-width: 12
+#| fig-height: 5
+
+# Add IFN module score to the monocyte subset
+ifn_genes <- c("ISG15", "ISG20", "IFIT1", "IFIT2", "IFIT3", "IFI6", 
+               "MX1", "OAS1", "STAT1", "IRF7", "CXCL10", "CXCL11")
+
+mono_stim <- AddModuleScore(
+  mono_stim,
+  features = list(IFN_Response = ifn_genes),
+  name = "IFN_Score"
+)
+
+# Compare IFN score across clusters
+p1 <- VlnPlot(mono_stim, features = "IFN_Score1", 
+              group.by = "seurat_clusters", pt.size = 0) +
+  ggtitle("IFN Response Score by Subcluster (STIM only)") +
+  geom_hline(yintercept = median(mono_stim$IFN_Score1), linetype = "dashed", color = "red")
+
+p2 <- FeaturePlot(mono_stim, features = "IFN_Score1", 
+                  cols = c("lightgrey", "darkred")) +
+  ggtitle("IFN Response Score on UMAP")
+
+p1 + p2
+```
+
+```{r}
+#| label: cluster0-score-stats
+
+# Quantify the difference
+ifn_by_cluster <- mono_stim@meta.data %>%
+  group_by(seurat_clusters) %>%
+  summarise(
+    mean_IFN = mean(IFN_Score1),
+    median_IFN = median(IFN_Score1),
+    n_cells = n(),
+    .groups = "drop"
+  ) %>%
+  arrange(desc(mean_IFN))
+
+cat("IFN Response Score by Cluster:\n")
+print(ifn_by_cluster)
+
+cat("\n\nInterpretation:\n")
+cluster0_score <- ifn_by_cluster$mean_IFN[ifn_by_cluster$seurat_clusters == "0"]
+other_mean <- mean(ifn_by_cluster$mean_IFN[ifn_by_cluster$seurat_clusters != "0"])
+
+if (cluster0_score > other_mean * 1.1) {
+  cat("→ Cluster 0 has HIGHER IFN response than other STIM monocytes\n")
+  cat("→ These are 'IFN super-responder' monocytes!\n")
+} else if (cluster0_score < other_mean * 0.9) {
+  cat("→ Cluster 0 has LOWER IFN response than other STIM monocytes\n")
+} else {
+  cat("→ Cluster 0 has similar IFN response to other clusters\n")
+}
+```
+
+### 10.9c: Visualizing Key IFN Genes Across Clusters
+
+```{r}
+#| label: cluster0-gene-expression
+#| fig-width: 14
+#| fig-height: 6
+
+# Show expression of key IFN genes across clusters
+key_genes <- c("CXCL10", "IFIT1", "IFIT3", "ISG15")
+
+VlnPlot(mono_stim, features = key_genes, 
+        group.by = "seurat_clusters", 
+        pt.size = 0, ncol = 4) +
+  plot_annotation(title = "Key IFN Response Genes by Monocyte Subcluster (STIM only)")
+```
+
+```{r}
+#| label: enriched-cluster-features
+#| fig-width: 14
+#| fig-height: 5
+
+# Show where cluster 0 is and the IFN response pattern
+p1 <- DimPlot(mono_stim, group.by = "seurat_clusters", label = TRUE) +
+  ggtitle("Monocyte Subclusters (STIM only)") + NoLegend()
+
+p2 <- FeaturePlot(mono_stim, features = "CXCL10", 
+                  cols = c("lightgrey", "darkred")) +
+  ggtitle("CXCL10 Expression")
+
+p3 <- FeaturePlot(mono_stim, features = "IFIT3", 
+                  cols = c("lightgrey", "darkred")) +
+  ggtitle("IFIT3 Expression")
+
+p1 + p2 + p3
+```
+
+### 10.10: Interpretation
+
+```{r}
+#| label: biological-interpretation
+
+cat("=== Biological Interpretation ===\n\n")
+
+cat("Cluster 0 is a STIM-specific monocyte subpopulation (~92% STIM cells).\n\n")
+
+cat("Key findings:\n")
+cat("1. Cluster 0 does NOT have unique marker genes\n")
+cat("2. Instead, it likely represents monocytes with STRONGER IFN response\n")
+cat("3. The same IFN-response genes (CXCL10, IFIT1, etc.) are expressed\n")
+cat("   in all STIM monocytes, but at HIGHER levels in cluster 0\n\n")
+
+cat("This is a common pattern in condition-specific subpopulations:\n")
+cat("  • Quantitative difference (expression level) vs\n")
+cat("  • Qualitative difference (different genes)\n\n")
+
+cat("Biological interpretation:\n")
+cat("  → Cluster 0 = 'IFN Super-Responder Monocytes'\n")
+cat("  → These cells mount a stronger interferon response\n")
+cat("  → They barely exist in CTRL because there's no IFN stimulus\n")
+cat("  → In STIM, they emerge as a distinct activated subpopulation\n")
+```
+
+> **Key Insight**: Condition-specific subpopulations don't always have unique marker genes. Sometimes they represent cells with **quantitatively stronger** responses to the treatment. Cluster 0 appears to be "IFN super-responder" monocytes - cells that activate the interferon pathway more strongly than other monocytes, creating a distinct transcriptional state that only exists after stimulation.
+
+### Summary: Finding Condition-Specific Subpopulations
+
+```
+1. SUBSET to cell type of interest
+       ↓
+2. RE-PROCESS (normalize, PCA, UMAP)
+       ↓
+3. RE-CLUSTER at higher resolution
+       ↓
+4. QUANTIFY condition composition per subcluster
+       ↓
+5. IDENTIFY enriched subclusters (>70% one condition)
+       ↓
+6. CHARACTERIZE with marker genes
+       ↓
+7. INTERPRET biological meaning
+```
+
+---
+
+## 📝 Summary: Multi-Sample Analysis Pipeline
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│           Multi-Sample scRNA-seq Analysis Pipeline              │
+├─────────────────────────────────────────────────────────────────┤
+│                                                                  │
+│   1. LOAD MULTIPLE SAMPLES                                       │
+│      └─> Create list of Seurat objects                          │
+│                                                                  │
+│   2. INTEGRATION                                                 │
+│      └─> Find anchors → Integrate → Remove batch effects        │
+│                                                                  │
+│   3. JOINT CLUSTERING                                            │
+│      └─> Cluster on integrated data                             │
+│                                                                  │
+│   4. CELL TYPE ANNOTATION                                        │
+│      └─> Identify cell types (shared across conditions)         │
+│                                                                  │
+│   5. DIFFERENTIAL EXPRESSION                                     │
+│      └─> Compare conditions WITHIN each cell type               │
+│                                                                  │
+│   6. PATHWAY ANALYSIS                                            │
+│      └─> GO enrichment, module scores                           │
+│                                                                  │
+│   7. COMPOSITIONAL ANALYSIS                                      │
+│      └─> Do cell type proportions change?                       │
+│                                                                  │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## 🎓 Key Takeaways
+
+1. **Batch effects are real**: Samples processed separately will have technical differences that mask biology
+
+2. **Integration aligns cell types**: After integration, the same cell types cluster together regardless of condition
+
+3. **Use RNA assay for DE**: The integrated assay is for clustering; switch back to RNA for differential expression
+
+4. **Cell-type-specific analysis is powerful**: The same treatment can affect different cell types differently
+
+5. **Compositional changes matter**: Sometimes the biology is in *which* cells are present, not just *what* genes they express
+
+---
+
+## 🔗 Additional Resources
+
+- **Seurat Integration Vignette**: https://satijalab.org/seurat/articles/integration_introduction
+- **Harmony**: https://github.com/immunogenomics/harmony
+- **Benchmark of Integration Methods**: https://www.nature.com/articles/s41592-021-01336-8
+- **muscat for DE**: https://bioconductor.org/packages/muscat/
+
+---
+## 💻 Exercises
+
+1. **Try Different Integration Methods**: Use `IntegrateLayers()` with `method = HarmonyIntegration()` instead of CCA. Compare the results.
+
+2. **Explore Another Cell Type**: Run differential expression for B cells or NK cells. What genes define their response to interferon?
+
+3. **Module Scores for Other Pathways**: Create a module score for "antigen presentation" genes (HLA-A, HLA-B, HLA-C, B2M, TAP1, TAP2). Which cell types upregulate this pathway?
+
+4. **Pseudo-bulk Analysis**: Instead of single-cell DE, aggregate counts per sample×celltype and run DESeq2. How do results compare?
+
+5. **Three-Way Comparison**: If you had three conditions (CTRL, STIM_low, STIM_high), how would you modify the analysis?

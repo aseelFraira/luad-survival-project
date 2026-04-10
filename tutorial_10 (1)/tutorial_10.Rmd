@@ -1,0 +1,796 @@
+---
+title: "Tutorial 10 - Single-Cell RNA Sequencing (scRNA-seq)"
+author: "Almog Angel"
+date: "05/01/2026"
+output: html_document
+---
+
+## 🧬 Introduction: What is Single-Cell RNA-seq and Why Should You Care?
+
+### The Biological Problem
+
+Every cell in your body contains the same DNA (~20,000 genes), yet a neuron looks and functions completely differently from a liver cell or an immune cell. The difference lies in **gene expression** - which genes are turned ON or OFF in each cell.
+
+**Traditional bulk RNA-seq** measures the *average* gene expression across millions of cells. This is like blending a smoothie from different fruits and trying to guess what was in it - you lose information about individual components.
+
+**Single-cell RNA-seq (scRNA-seq)** measures gene expression in *each individual cell*, allowing us to:
+- Identify distinct cell types within a tissue
+- Discover rare cell populations (e.g., cancer stem cells)
+- Track how cells change during development or disease
+
+### Real-World Impact
+
+- **Cancer Research**: Tumors are heterogeneous - scRNA-seq reveals drug-resistant subpopulations hiding among millions of cells
+- **Immunology**: Understand why some COVID-19 patients develop severe disease by profiling their immune cell responses
+- **Developmental Biology**: Map how a single fertilized egg becomes a complex organism with hundreds of cell types
+- **Drug Development**: Identify which specific cell types are affected by a new medication
+
+### The Data: A Gene × Cell Matrix
+
+scRNA-seq produces a count matrix where:
+
+| | Cell_1 | Cell_2 | Cell_3 | ... |
+|------|--------|--------|--------|-----|
+| GeneA | 0 | 5 | 0 | ... |
+| GeneB | 12 | 0 | 3 | ... |
+| GeneC | 0 | 0 | 0 | ... |
+
+- **Rows** = Genes (~20,000 protein-coding genes in humans)
+- **Columns** = Individual cells (thousands to millions)
+- **Values** = Expression counts (number of mRNA transcripts detected)
+- **Key characteristic**: ~90% zeros! Most genes are not actively transcribed in any given cell
+
+> **CS Note**: This sparsity makes efficient storage (sparse matrices) essential for handling scRNA-seq data.
+
+---
+
+## 📦 Step 1: Setup - Loading Required Packages
+
+
+```{r}
+library(tidyverse)
+# Main scRNA-seq analysis toolkit
+library(Seurat)
+# Automated cell type annotation
+library(SingleR)      # BiocManager::install("SingleR")
+library(celldex)      # BiocManager::install("celldex") - reference databases
+# Beautiful visualizations
+library(dittoSeq)     # BiocManager::install("dittoSeq")
+# For faster normalization (optional but recommended)
+# BiocManager::install("glmGamPoi")
+```
+
+### Set Working Directory
+```{r}
+setwd("~/Documents/intro_to_bioinformatics/winter2526/tutorial_10/")
+```
+
+---
+
+## 📊 Step 2: Loading the Data
+
+### About the Dataset
+
+We're analyzing **Non-Small Cell Lung Cancer (NSCLC)** data from the 10X Genomics platform. This is real patient tumor tissue!
+
+### The 10X Genomics Format
+
+The data comes in three files (like a compressed sparse matrix):
+- `matrix.mtx` - The actual counts (values)
+- `barcodes.tsv` - Cell identifiers (column names)
+- `genes.tsv` - Gene names (row names)
+
+```{r}
+#| label: load-data
+
+# Read10X automatically combines these three files into a sparse matrix
+counts <- Read10X(data.dir = "filtered_gene_bc_matrices/GRCh38/")
+
+# Let's peek at the first 10 genes × 3 cells
+cat("Preview of the count matrix:\n")
+counts[1:10, 1:3]
+```
+
+### Understanding the Matrix Dimensions
+
+```{r}
+#| label: matrix-dimensions
+
+cat("Matrix dimensions:\n")
+cat("  Rows (genes):", nrow(counts), "\n")
+cat("  Columns (cells):", ncol(counts), "\n")
+cat("  Total entries:", nrow(counts) * ncol(counts), "\n")
+cat("  Non-zero entries:", sum(counts > 0), "\n")
+cat("  Sparsity:", round(100 * (1 - sum(counts > 0) / (nrow(counts) * ncol(counts))), 1), "%\n")
+```
+
+### Quick Stats: How Many Genes Are "Active" Per Cell?
+
+```{r}
+#| label: genes-per-cell-stats
+
+avg_genes <- mean(colSums(counts > 0))
+cat("Average genes expressed per cell:", round(avg_genes), "\n")
+cat("This is only", round(100 * avg_genes / nrow(counts), 1), "% of all genes!\n")
+```
+
+
+---
+
+## 🔍 Step 3: Quality Control - Filtering Bad Cells
+
+### Why QC Matters
+
+
+| Problem | Biological Meaning 
+|---------|-------------------|
+| Too few genes | Empty droplet or dead cell |
+| Too many genes | Doublet (2 cells in 1 droplet) |
+| High mitochondrial % | Dying/stressed cell |
+
+### 3.1: Examining Genes Per Cell
+
+Let's visualize the distribution of detected genes:
+
+```{r}
+#| label: genes-per-cell-plot
+#| fig-cap: "Distribution of genes detected per cell (log scale)"
+
+genes_per_cell <- Matrix::colSums(counts > 0)
+
+# Plot sorted values - a common QC visualization
+plot(sort(genes_per_cell), 
+     xlab = 'Cells (sorted)', 
+     ylab = 'Genes detected',
+     log = 'y', 
+     main = 'Genes per Cell Distribution',
+     pch = 16, cex = 0.3, col = "steelblue")
+```
+
+> **Expected Output**: A smooth curve going from low to high. Sudden jumps or flat regions indicate potential issues.
+
+### 3.2: Setting Thresholds
+
+```{r}
+#| label: genes-threshold-plot
+#| fig-cap: "Setting upper and lower thresholds for QC"
+
+plot(sort(genes_per_cell), 
+     xlab = 'Cells (sorted)', 
+     ylab = 'Genes detected',
+     log = 'y', 
+     main = 'Gene Detection Thresholds',
+     pch = 16, cex = 0.3, col = "steelblue")
+
+# Lower threshold: cells with too few genes (likely empty/dead)
+abline(h = 350, col = 'magenta', lwd = 2, lty = 2)
+text(100, 400, "Lower threshold: 350", col = "magenta", pos = 4)
+
+# Upper threshold: cells with too many genes (likely doublets)
+abline(h = 5000, col = 'gold', lwd = 2, lty = 2)
+text(100, 5500, "Upper threshold: 5000", col = "goldenrod", pos = 4)
+```
+
+### 3.3: Mitochondrial Content - A Stress Marker
+
+**Biology Concept**: Mitochondria are the "power plants" of cells. They have their own small genome. When cells are stressed or dying, their membrane breaks down, and cytoplasmic RNA leaks out - but mitochondrial RNA stays trapped. Result: **high mitochondrial % = bad cell**.
+
+```{r}
+#| label: mito-genes
+
+# Mitochondrial genes start with "MT-" in human genome
+mito_genes <- grep("^MT-", rownames(counts), value = TRUE)
+cat("Mitochondrial genes found:\n")
+print(mito_genes)
+cat("\nTotal:", length(mito_genes), "genes\n")
+```
+
+### 3.4: Calculating Mitochondrial Percentage
+
+```{r}
+#| label: mito-percentage
+
+# Count reads from mitochondrial genes
+mito_gene_read_counts <- Matrix::colSums(counts[mito_genes, ])
+
+# Count total reads per cell
+counts_per_cell <- Matrix::colSums(counts)
+
+# Calculate percentage
+pct_mito <- mito_gene_read_counts / counts_per_cell * 100
+
+# Visualize
+plot(sort(pct_mito), 
+     xlab = "Cells (sorted by mito %)", 
+     ylab = "% Mitochondrial Reads",
+     main = "Mitochondrial Content Distribution",
+     pch = 16, cex = 0.3, col = "coral")
+```
+
+### 3.5: Setting Mitochondrial Threshold
+
+```{r}
+#| label: mito-threshold
+
+plot(sort(pct_mito),
+     xlab = "Cells (sorted by mito %)", 
+     ylab = "% Mitochondrial Reads",
+     main = "Mitochondrial Threshold",
+     pch = 16, cex = 0.3, col = "coral")
+
+abline(h = 20, col = 'red', lwd = 2, lty = 2)
+text(100, 22, "Threshold: 20%", col = "red", pos = 4)
+
+cat("Cells above 20% mito:", sum(pct_mito > 20), "\n")
+cat("Cells to keep:", sum(pct_mito <= 20), "\n")
+```
+
+---
+
+## 🏗️ Step 4: Creating a Seurat Object and Applying Filters
+
+### The Seurat Object: A Data Container
+
+Think of a `Seurat` object like a **class/object** in OOP:
+
+```
+SeuratObject {
+    assays:     // Raw & normalized expression data
+    meta.data:  // Cell-level metadata (like a DataFrame)
+    reductions: // PCA, UMAP, tSNE results
+    graphs:     // Cell-cell similarity networks
+    ...
+}
+```
+
+### 4.1: Creating the Object
+
+```{r}
+#| label: create-seurat
+
+seurat <- CreateSeuratObject(counts, project = "10X_NSCLC")
+
+cat("Seurat object created!\n")
+cat("  Cells:", ncol(seurat), "\n")
+cat("  Genes:", nrow(seurat), "\n")
+```
+
+### 4.2: Adding QC Metrics to Metadata
+
+Seurat automatically calculates some metrics. Let's add mitochondrial percentage:
+
+```{r}
+#| label: add-qc-metrics
+
+# nFeature_RNA = number of genes detected
+# nCount_RNA = total UMI counts (reads)
+# We add percent.mt manually:
+seurat[["percent.mt"]] <- PercentageFeatureSet(seurat, pattern = "^MT-")
+
+# Visualize all three QC metrics
+VlnPlot(seurat, 
+        features = c("nFeature_RNA", "nCount_RNA", "percent.mt"), 
+        ncol = 3, 
+        pt.size = 0.1) + 
+  NoLegend()
+```
+
+> **Reading Violin Plots**: Each dot is a cell. The "violin" shape shows the distribution. We want most cells in a reasonable range.
+
+### 4.3: Exploring Relationships Between Metrics
+
+```{r}
+#| label: qc-scatter
+#| fig-width: 10
+#| fig-height: 4
+
+plot1 <- FeatureScatter(seurat, feature1 = "nCount_RNA", feature2 = "percent.mt") +
+  ggtitle("Counts vs Mito %")
+plot2 <- FeatureScatter(seurat, feature1 = "nCount_RNA", feature2 = "nFeature_RNA") +
+  ggtitle("Counts vs Genes")
+
+plot1 + plot2
+```
+
+> **What to Look For**:
+> - Left plot: High mito % should NOT correlate with high counts (dying cells have low counts)
+> - Right plot: Strong positive correlation expected (more reads → more genes detected)
+
+### 4.4: Applying Filters
+
+Now we filter based on our QC criteria:
+
+```{r}
+#| label: filter-cells
+
+cat("Before filtering:", ncol(seurat), "cells\n")
+
+seurat <- subset(seurat, 
+                 subset = nFeature_RNA > 500 &    # At least 500 genes
+                          nFeature_RNA < 2500 &   # Less than 2500 genes
+                          percent.mt < 20)        # Less than 20% mito
+
+cat("After filtering:", ncol(seurat), "cells\n")
+cat("Removed:", 2700 - ncol(seurat), "cells\n")  # Assuming ~2700 original
+```
+
+---
+
+## 📐 Step 5: Normalization - Making Cells Comparable
+
+### Why Normalize?
+
+**Problem**: Cells have different total counts due to technical variation (sequencing depth), not biology.
+
+| Cell | GeneA Raw | GeneB Raw | Total | GeneA Normalized |
+|------|-----------|-----------|-------|------------------|
+| 1 | 100 | 200 | 10,000 | 1% |
+| 2 | 50 | 100 | 5,000 | 1% |
+
+
+### SCTransform: The Modern Approach
+
+`SCTransform` uses a **regularized negative binomial regression** to:
+1. Remove technical variation
+2. Stabilize variance across expression levels
+3. Regress out confounding factors (like mitochondrial %)
+
+```{r}
+#| label: normalize
+#| message: false
+
+# This takes ~1-2 minutes
+seurat <- SCTransform(seurat, 
+                      vars.to.regress = "percent.mt",  # Remove mito effect
+                      verbose = FALSE)
+
+cat("✓ Normalization complete!\n")
+cat("New assay 'SCT' added with normalized data\n")
+```
+
+---
+
+## 🎯 Step 6: Dimensionality Reduction with PCA
+
+### Why Reduce Dimensions?
+
+We have ~20,000 genes (features), but:
+- Most are noise or redundant
+- Many genes are co-expressed (correlated)
+- High dimensions → curse of dimensionality
+
+**PCA** finds the directions of maximum variance - like finding the "most informative" features.
+
+
+### 6.1: Running PCA
+
+```{r}
+#| label: run-pca
+
+seurat <- RunPCA(seurat)
+
+cat("PCA computed!\n")
+cat("Default: 50 principal components\n")
+```
+
+### 6.2: What Genes Drive Each PC?
+
+```{r}
+#| label: pca-loadings
+#| fig-height: 8
+
+# Top genes contributing to first 3 PCs
+VizDimLoadings(seurat, dims = 1:3, reduction = "pca")
+```
+
+> **Interpretation**: Genes at the top/bottom of each PC are the "most important" for that dimension. Similar genes clustered together often represent biological pathways.
+
+### 6.3: Visualizing Cells in PC Space
+
+```{r}
+#| label: pca-plot
+
+DimPlot(seurat, reduction = "pca") +
+  ggtitle("Cells in PC1-PC2 Space")
+```
+
+### 6.4: Understanding PCs with Heatmaps
+
+Each PC captures different sources of variation. Let's visualize:
+
+```{r}
+#| label: pca-heatmap
+#| fig-height: 12
+#| fig-width: 10
+
+DimHeatmap(seurat, 
+           dims = 1:20,      # First 20 PCs
+           cells = 1000,     # Sample 1000 cells
+           balanced = TRUE)  # Equal positive/negative
+```
+
+> **Reading the Heatmap**: Each row is a gene, each column is a cell. Yellow = high expression, purple = low. Clear patterns = meaningful PC.
+
+### 6.5: How Many PCs to Use? The Elbow Plot
+
+```{r}
+#| label: elbow-plot
+
+ElbowPlot(seurat, ndims = 30) +
+  geom_vline(xintercept = 20, linetype = "dashed", color = "red") +
+  annotate("text", x = 21, y = 3, label = "Our choice: 20", color = "red", hjust = 0)
+```
+
+> **The Elbow Method**: Look for where the curve "bends" - after that point, additional PCs add mostly noise. We'll use **20 PCs** for downstream analysis.
+
+---
+
+## 🗺️ Step 7: Visualization with t-SNE and UMAP
+
+### Why Do We Need Another Reduction?
+
+PCA is **linear** - it can only find linear combinations of genes. But cell types might differ in complex, **non-linear** ways.
+
+t-SNE and UMAP are **non-linear** methods that preserve local structure, making clusters visually apparent.
+
+| Method | Pros | Cons |
+|--------|------|------|
+| **t-SNE** | Good cluster separation | Slow, distances not meaningful |
+| **UMAP** | Faster, preserves more global structure | Still distances approximate |
+
+
+### 7.1: t-SNE
+
+```{r}
+#| label: run-tsne
+
+seurat <- RunTSNE(seurat, dims = 1:20)  # Use our 20 PCs
+
+TSNEPlot(seurat) + 
+  ggtitle("t-SNE Projection") +
+  theme(legend.position = "none")
+```
+
+### 7.2: UMAP (Usually Preferred)
+
+```{r}
+#| label: run-umap
+
+seurat <- RunUMAP(seurat, dims = 1:20)
+
+DimPlot(seurat, reduction = "umap") + 
+  ggtitle("UMAP Projection") +
+  theme(legend.position = "none")
+```
+
+> **What You See**: Each dot is a cell. Cells that are close together have similar gene expression. The clusters forming are likely different cell types!
+
+---
+
+## 🔬 Step 8: Clustering - Finding Cell Types
+
+### The Clustering Pipeline
+
+1. **Build a graph**: Connect each cell to its k-nearest neighbors (based on PC distance)
+2. **Community detection**: Find densely connected groups (like social network communities)
+
+
+### 8.1: Finding Neighbors
+
+```{r}
+#| label: find-neighbors
+
+seurat <- FindNeighbors(seurat, dims = 1:20)
+
+cat("✓ Neighbor graph built\n")
+cat("Each cell connected to its nearest neighbors in PC space\n")
+```
+
+### 8.2: Clustering with Louvain Algorithm
+
+```{r}
+#| label: find-clusters
+
+# Resolution controls cluster granularity:
+# - Lower (0.2-0.4): fewer, larger clusters
+# - Higher (1.0-2.0): more, smaller clusters
+seurat <- FindClusters(seurat, resolution = 0.1)
+
+cat("Number of clusters found:", length(unique(seurat$seurat_clusters)), "\n")
+table(seurat$seurat_clusters)
+```
+
+### 8.3: Visualizing Clusters
+
+```{r}
+#| label: cluster-tsne
+
+TSNEPlot(seurat, label = TRUE, label.size = 5) +
+  ggtitle("Clusters on t-SNE") +
+  NoLegend()
+```
+
+### 8.4: Comparing t-SNE and UMAP Views
+
+```{r}
+#| label: compare-views
+#| fig-width: 12
+#| fig-height: 5
+#| warning: false
+
+p1 <- TSNEPlot(seurat, label = TRUE) + ggtitle("t-SNE") + NoLegend()
+p2 <- UMAPPlot(seurat, label = TRUE) + ggtitle("UMAP") + NoLegend()
+
+p1 + p2
+```
+
+
+---
+
+## 🏷️ Step 9: Cell Type Identification - Manual Markers
+
+### Two Approaches to Cell Annotation
+
+1. **Manual**: Use known marker genes (expert knowledge)
+2. **Automated**: Compare to reference datasets (machine learning)
+
+We'll do both!
+
+### Biology Background: Marker Genes
+
+Different cell types express characteristic genes:
+
+| Cell Type | Marker Genes | Function |
+|-----------|-------------|----------|
+| **T cells** | CD3D, CD3E, CD4, CD8A | Adaptive immunity |
+| **Monocytes/Macrophages** | CD14, LYZ, FCGR3A | Innate immunity, phagocytosis |
+| **B cells** | CD19, MS4A1, CD79A | Antibody production |
+| **NK cells** | NKG7, GNLY | Kill infected/tumor cells |
+
+### 9.1: Monocyte/Macrophage Markers
+
+```{r}
+#| label: monocyte-markers
+#| fig-width: 12
+#| fig-height: 4
+
+FeaturePlot(seurat, 
+            features = c("CD14", "LYZ", "FCGR3A"), 
+            reduction = "umap",
+            cols = c("lightgrey", "darkred"))
+```
+
+> **Reading Feature Plots**: Grey = low/no expression, Red = high expression. Clusters where these genes are red are likely monocytes/macrophages.
+
+### 9.2: T Cell Markers
+
+```{r}
+#| label: tcell-markers
+#| fig-width: 12
+#| fig-height: 4
+
+FeaturePlot(seurat, 
+            features = c("CD3D", "CD3E", "CD4", "CD8A"), 
+            reduction = "umap",
+            cols = c("lightgrey", "darkblue"))
+```
+
+> **Biology Note**: 
+> - CD3D/CD3E: Pan T-cell markers (all T cells)
+> - CD4: Helper T cells
+> - CD8A: Cytotoxic T cells (kill infected cells)
+
+---
+
+## 🤖 Step 10: Automated Cell Type Annotation with SingleR
+
+### The SingleR Approach
+
+
+### 10.1: Loading Reference Data
+
+```{r}
+#| label: load-reference
+#| message: false
+
+# BlueprintEncode: Human immune cell reference
+singler_ref <- BlueprintEncodeData()
+
+cat("Reference dataset loaded:\n")
+cat("  Cell types:", length(unique(singler_ref$label.main)), "\n")
+cat("  Samples:", ncol(singler_ref), "\n")
+```
+
+### 10.2: Running SingleR
+
+```{r}
+#| label: run-singler
+#| message: false
+
+singler_results_blueprintencode_main <- SingleR(
+  test = GetAssayData(seurat, assay = 'RNA', layer = 'counts'),
+  ref = singler_ref,
+  labels = singler_ref$label.main  # Use main (broad) labels
+)
+
+cat("✓ Cell type annotation complete!\n")
+cat("Cells annotated:", nrow(singler_results_blueprintencode_main), "\n")
+```
+
+### 10.3: Visualizing Annotation Confidence
+
+```{r}
+#| label: singler-heatmap
+#| fig-height: 8
+#| fig-width: 10
+
+# Score heatmap shows confidence for each cell type
+plotScoreHeatmap(
+  singler_results_blueprintencode_main,
+  show.labels = TRUE,
+  annotation_col = data.frame(
+    Clusters = seurat$seurat_clusters,
+    row.names = rownames(singler_results_blueprintencode_main)
+  )
+)
+```
+
+
+### 10.4: Adding Annotations to Seurat Object
+
+```{r}
+#| label: add-singler
+
+seurat@meta.data$singler <- singler_results_blueprintencode_main@listData$labels
+
+# View distribution of cell types
+cat("Cell type counts:\n")
+sort(table(seurat$singler), decreasing = TRUE)
+```
+
+```{r}
+seurat$singler[seurat$singler %in% names(which(table(seurat$singler) < 20))]  <- "Other"
+```
+
+
+### 10.5: Visualizing Cell Types on UMAP
+
+```{r}
+#| label: umap-singler
+
+UMAPPlot(seurat, group.by = 'singler') +
+  ggtitle("Cell Types (SingleR Annotation)")
+```
+
+### 10.6: A Prettier Visualization with dittoSeq
+
+```{r}
+#| label: ditto-plot
+#| fig-width: 10
+#| fig-height: 7
+
+dittoDimPlot(seurat, 
+             reduction.use = "umap", 
+             var = "singler", 
+             do.label = TRUE, 
+             labels.size = 3) +
+  ggtitle("Cell Types in NSCLC Tumor")
+```
+
+> **What We Learned**: The tumor microenvironment contains diverse immune cells (T cells, monocytes, etc.) plus tumor cells!
+
+---
+
+## 📊 Step 11: Differential Expression Analysis
+
+### Finding Marker Genes
+
+Now we want to find genes that **define** each cluster
+### 11.1: Finding Markers for All Clusters
+
+```{r}
+#| label: find-markers
+#| message: false
+
+all.markers <- FindAllMarkers(
+  seurat,
+  min.pct = 0.25,        # Gene must be in ≥25% of cells in at least one cluster
+  logfc.threshold = 2,   # At least 4-fold difference (log2(4) = 2)
+  only.pos = TRUE        # Only upregulated markers
+)
+
+cat("Total significant markers found:", nrow(all.markers), "\n")
+cat("Markers per cluster:\n")
+table(all.markers$cluster)
+```
+
+### 11.2: Top Markers by Statistical Significance
+
+```{r}
+#| label: top-markers
+
+# Sort by p-value (most significant first)
+all.markers.sortedByPval <- all.markers[order(all.markers$p_val), ]
+
+# Show top markers
+cat("Top 10 most significant markers:\n")
+head(all.markers.sortedByPval[, c("gene", "cluster", "p_val", "avg_log2FC")], 10)
+```
+
+### 11.3: Marker Gene Heatmap
+
+```{r}
+#| label: marker-heatmap
+#| fig-height: 10
+#| fig-width: 10
+
+# Get top 5 markers per cluster
+top5 <- all.markers.sortedByPval |>  
+  group_by(cluster) |> 
+  slice_head(n = 5)
+
+cat("Visualizing top 5 markers per cluster:\n")
+
+DoHeatmap(seurat, features = top5$gene) + 
+  theme(axis.text.y = element_text(color = "black", size = 5)) +
+  ggtitle("Top Marker Genes by Cluster")
+```
+
+> **Reading the Heatmap**: 
+> - Each row is a gene, each column is a cell (grouped by cluster)
+> - Yellow = high expression, purple = low
+> - Good markers should be yellow in their cluster, purple elsewhere
+
+---
+
+## 📝 Summary: The scRNA-seq Analysis Pipeline (first part)
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                    scRNA-seq Analysis Pipeline                   │
+├─────────────────────────────────────────────────────────────────┤
+│                                                                  │
+│   1. LOAD DATA                                                   │
+│      └─> Sparse count matrix (genes × cells)                    │
+│                                                                  │
+│   2. QUALITY CONTROL                                             │
+│      └─> Filter dead cells, doublets, low-quality cells         │
+│                                                                  │
+│   3. NORMALIZATION                                               │
+│      └─> Account for technical variation (SCTransform)          │
+│                                                                  │
+│   4. DIMENSIONALITY REDUCTION                                    │
+│      └─> PCA (linear) → t-SNE/UMAP (non-linear)                 │
+│                                                                  │
+│   5. CLUSTERING                                                  │
+│      └─> Graph-based community detection (Louvain)              │
+│                                                                  │
+│   6. CELL TYPE ANNOTATION                                        │
+│      └─> Manual markers + Automated (SingleR)                   │
+│                                                                  │
+│   7. DIFFERENTIAL EXPRESSION                                     │
+│      └─> Find marker genes for each cluster                     │
+│                                                                  │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## 🔗 Additional Resources
+
+- **Seurat Tutorials**: https://satijalab.org/seurat/
+- **Understanding UMAP**: https://umap-learn.readthedocs.io/
+- **SingleR**: https://bioconductor.org/packages/SingleR/
+- **10X Genomics**: https://www.10xgenomics.com/
+
+---
+
+## 💻 Exercises
+
+1. **Try Different Resolutions**: Re-run `FindClusters()` with `resolution = 0.4` and `resolution = 1.5`. How does the number of clusters change?
+
+2. **Explore Other Markers**: Look up markers for B cells (CD19, MS4A1) and NK cells (NKG7, GNLY). Do you see these populations?
+
+3. **Compare Cell Types**: Use `FindMarkers(seurat, ident.1 = "T cells", ident.2 = "Monocytes")` to find genes differentially expressed between two cell types.
+
+4. **Subset Analysis**: Create a subset with only T cells using `subset(seurat, singler == "T cells")` and re-cluster. Can you identify CD4 vs CD8 T cell subtypes?
